@@ -5,7 +5,7 @@ import { summariseSources } from "@/lib/evidence";
 import { Button, Card, Checkbox } from "../ui";
 import { useActions, useWorkspace } from "../WorkspaceProvider";
 
-export function SourceList({ onRead }: { onRead: () => void }) {
+export function SourceList({ onRead, reading }: { onRead: () => void; reading: boolean }) {
   const { state } = useWorkspace();
   const { dispatch } = useActions();
   // One pass over the evidence for all sources, instead of a filter per row on every render.
@@ -16,7 +16,7 @@ export function SourceList({ onRead }: { onRead: () => void }) {
     <Card className="mt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-semibold">Your sources ({state.sources.length})</h3>
-        <Button onClick={onRead} disabled={!needsReading}>
+        <Button onClick={onRead} busy={reading} disabled={!needsReading}>
           {state.evidence.length ? "Re-read sources" : "Read my sources"}
         </Button>
       </div>

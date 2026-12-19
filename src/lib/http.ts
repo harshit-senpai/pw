@@ -1,30 +1,47 @@
 import "server-only";
 import type { z } from "zod";
-import { LIMITS } from "./constants";
+import { BODY_ENCODING_HEADER, LIMITS } from "./constants";
 import { AppError } from "./errors";
 import { FixedWindowLimiter } from "./rate-limit";
 
 /**
  * Reads the body as text, stopping as soon as it passes `maxBytes`, so an oversized
- * upload is rejected without being buffered in full.
+ * upload is rejected without being buffered in full. A gzip body (marked with
+ * BODY_ENCODING_HEADER) is decompressed as it streams, and the cap applies to the
+ * decompressed bytes, so a small "zip bomb" is refused just as early.
  */
 async function readText(request: Request, maxBytes: number): Promise<string> {
   if (!request.body) return "";
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
+  const encoding = request.headers.get(BODY_ENCODING_HEADER);
+  if (encoding && encoding !== "gzip") throw new AppError("Unsupported body encoding.", 415);
+  const stream = encoding === "gzip" ? request.body.pipeThrough(new DecompressionStream("gzip")) : request.body;
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
   let size = 0;
-  let text = "";
   for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
+    let next: ReadableStreamReadResult<Uint8Array>;
+    try {
+      next = await reader.read();
+    } catch {
+      throw new AppError("The request body could not be decompressed.", 400);
+    }
+    if (next.done) break;
+    size += next.value.byteLength;
     if (size > maxBytes) {
       await reader.cancel();
       throw new AppError("Request is too large.", 413);
     }
-    text += decoder.decode(value, { stream: true });
+    chunks.push(next.value);
   }
-  return text + decoder.decode();
+  // Decode once at the end instead of growing a string chunk by chunk.
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 export async function readJson<S extends z.ZodType>(request: Request, schema: S): Promise<z.infer<S>> {

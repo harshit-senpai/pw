@@ -56,7 +56,8 @@ Browser (state in localStorage)                  Next.js route handlers (statele
 - **Tokens:** the evidence block and system prompts use prompt caching, so follow-up questions read the evidence from cache. Effort is tuned per route (`low` for chat, `medium` for analysis, plan and story). Chat answers no longer repeat their citations in a separate list.
 - **No wasted generation:** each Claude call is tied to the browser request, so closing the tab or leaving the screen cancels it. One 290-second deadline covers every attempt, retries included, so nothing is generated after the function's 300-second limit.
 - **One parse:** the SDK validates structured output once. Each zod-to-JSON-Schema conversion is built once and reused.
-- **No round trip for parsing:** files are parsed on the device, so there is no upload or download of the evidence until you ask for analysis. The parser slices CSV fields instead of building them a character at a time, finds the date column once per file, reads calendar events in one pass, and stops as soon as the size budget is exceeded.
+- **No round trip for parsing, and no frozen page:** files are parsed on the device, in a Web Worker (`src/lib/ingest.worker.ts`), so a few megabytes of input never block typing or scrolling; where workers are unavailable it falls back to parsing in place. Nothing is uploaded until you ask for analysis. The parser slices CSV fields instead of building them a character at a time, finds the date column once per file, reads calendar events in one pass, and stops as soon as the size budget is exceeded.
+- **Smaller requests:** the server keeps nothing between requests, so each AI step carries the evidence. Bodies over 32 KB are gzip-compressed in the browser (`CompressionStream`) and decompressed as they stream on the server; evidence shrinks several-fold. The size cap is measured after decompression, so a small "zip bomb" is refused early, and the body is decoded once rather than grown chunk by chunk.
 - **Storage:** the workspace is saved one slice per key, only for the slices that changed, when the browser is idle, and flushed when the page is hidden. Sending a chat message writes the chat, not the evidence. If the browser refuses to save, you are told.
 - **Rendering:** state and actions are separate contexts; search lower-cases the evidence once per change and filters at low priority; source counts are one pass; chat messages and insight cards are memoised, so typing does not re-render them.
 - **Loading:** the four later screens and the sample data load on demand (preloaded when you hover or focus a tab). zod never ships to the browser.
@@ -68,7 +69,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 
 ## Testing
 
-`npm test` runs 107 Vitest tests:
+`npm test` runs 117 Vitest tests:
 - parsers, coverage, citations, search and the privacy boundary;
 - the grounding rules;
 - prompt building, including the tag-escaping defence;
@@ -76,6 +77,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 - storage, including migration and quota failure;
 - the rate limiter, with an injected clock;
 - the Claude client against a mocked SDK (refusal, truncation, cancellation, timeouts, error mapping);
+- request compression (including the zip-bomb cap) and the browser API helper;
 - every API route, end to end, with only the model replaced.
 
 ## Project layout
@@ -84,6 +86,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 src/app/api/*/route.ts       analyze, ask, plan, story (read → call Claude → ground → respond)
 src/lib/constants.ts         enums and size limits shared by browser and server (no zod)
 src/lib/ingest.ts            parsers, evidence numbering, source-list rules
+src/lib/parse-sources.ts     runs the parser in a Web Worker (ingest.worker.ts), with a fallback
 src/lib/evidence.ts          coverage, citations, search, privacy boundary
 src/lib/grounding.ts         one rule set that checks model output against the evidence
 src/lib/prompts.ts           system prompts and per-request task builders
