@@ -14,9 +14,6 @@ export type InsightKind = (typeof INSIGHT_KINDS)[number];
 export type Confidence = (typeof CONFIDENCE)[number];
 export type Tone = (typeof TONES)[number];
 
-/** Request header marking a gzip-compressed body (a custom name, so no proxy tries to decode it). */
-export const BODY_ENCODING_HEADER = "x-body-encoding";
-
 /** File types the parser understands. */
 export const ACCEPTED_EXTENSIONS = ["txt", "md", "markdown", "csv", "tsv", "json", "ics"] as const;
 

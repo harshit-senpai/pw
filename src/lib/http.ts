@@ -1,52 +1,48 @@
 import "server-only";
 import type { z } from "zod";
-import { BODY_ENCODING_HEADER, LIMITS } from "./constants";
+import { LIMITS } from "./constants";
 import { AppError } from "./errors";
 import { FixedWindowLimiter } from "./rate-limit";
 
 /**
  * Reads the body as text, stopping as soon as it passes `maxBytes`, so an oversized
- * upload is rejected without being buffered in full. A gzip body (marked with
- * BODY_ENCODING_HEADER) is decompressed as it streams, and the cap applies to the
- * decompressed bytes, so a small "zip bomb" is refused just as early.
+ * upload is rejected without being buffered in full. Bytes are decoded once, as
+ * strict UTF-8: malformed input is refused rather than silently repaired.
  */
 async function readText(request: Request, maxBytes: number): Promise<string> {
   if (!request.body) return "";
-  const encoding = request.headers.get(BODY_ENCODING_HEADER);
-  if (encoding && encoding !== "gzip") throw new AppError("Unsupported body encoding.", 415);
-  const stream = encoding === "gzip" ? request.body.pipeThrough(new DecompressionStream("gzip")) : request.body;
-
-  const reader = stream.getReader();
+  const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
-    let next: ReadableStreamReadResult<Uint8Array>;
-    try {
-      next = await reader.read();
-    } catch {
-      throw new AppError("The request body could not be decompressed.", 400);
-    }
-    if (next.done) break;
-    size += next.value.byteLength;
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
     if (size > maxBytes) {
       await reader.cancel();
       throw new AppError("Request is too large.", 413);
     }
-    chunks.push(next.value);
+    chunks.push(value);
   }
-  // Decode once at the end instead of growing a string chunk by chunk.
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new AppError("Body is not valid UTF-8.", 400);
+  }
 }
 
 export async function readJson<S extends z.ZodType>(request: Request, schema: S): Promise<z.infer<S>> {
   const type = request.headers.get("content-type") ?? "";
   if (!type.includes("application/json")) throw new AppError("Expected a JSON body.", 415);
+  // Only plain bodies: compressed input could expand far past the size cap, and would hide its contents from edge inspection.
+  const encoding = request.headers.get("content-encoding");
+  if (encoding && encoding !== "identity") throw new AppError("Compressed request bodies are not accepted.", 415);
 
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > LIMITS.bodyBytes) throw new AppError("Request is too large.", 413);

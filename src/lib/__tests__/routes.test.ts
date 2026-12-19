@@ -24,16 +24,6 @@ const req = (body: unknown, headers: Record<string, string> = {}, client = `10.0
 
 const evidence = [ev("E1", "2026-01-01"), ev("E2", "2026-02-01")];
 
-/** A request whose JSON body is gzip-compressed, as the browser sends large ones. */
-const gzipReq = async (body: unknown) => {
-  const json = typeof body === "string" ? body : JSON.stringify(body);
-  const gz = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-  return new Request("http://localhost:3000/api/x", {
-    method: "POST",
-    headers: { "content-type": "application/json", host: "localhost:3000", "x-forwarded-for": `10.1.0.${++ip}`, "x-body-encoding": "gzip" },
-    body: gz,
-  });
-};
 
 beforeEach(() => callStructured.mockReset());
 
@@ -58,23 +48,22 @@ describe("request handling (shared by every route)", () => {
     expect(res.status).toBe(413);
   });
 
-  it("accepts gzip-compressed bodies", async () => {
-    callStructured.mockResolvedValue({ headline: "h", overview: "", gaps: [], insights: [], months: [] });
-    const res = await analyze(await gzipReq({ evidence }));
-    expect(res.status).toBe(200);
-    expect((await res.json()).headline).toBe("h");
-  });
-
-  it("measures the size cap after decompression, so a small zip bomb is refused", async () => {
-    const bomb = `[${" ".repeat(LIMITS.bodyBytes + 1)}]`;
-    const res = await analyze(await gzipReq(bomb));
-    expect(res.status).toBe(413);
+  it("refuses compressed bodies, which could expand past the size cap", async () => {
+    const res = await analyze(req({ evidence }, { "content-encoding": "gzip" }));
+    expect(res.status).toBe(415);
+    expect((await res.json()).error).toMatch(/Compressed/);
     expect(callStructured).not.toHaveBeenCalled();
   });
 
-  it("rejects corrupt gzip and unknown encodings", async () => {
-    expect((await analyze(req("not gzip at all", { "x-body-encoding": "gzip" }))).status).toBe(400);
-    expect((await analyze(req({ evidence }, { "x-body-encoding": "br" }))).status).toBe(415);
+  it("refuses bodies that are not valid UTF-8", async () => {
+    const bad = new Request("http://localhost:3000/api/x", {
+      method: "POST",
+      headers: { "content-type": "application/json", host: "localhost:3000", "x-forwarded-for": `10.2.0.${++ip}` },
+      body: new Uint8Array([0x7b, 0xff, 0xfe, 0x7d]),
+    });
+    const res = await analyze(bad);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/UTF-8/);
   });
 
   it("rate-limits each client", async () => {

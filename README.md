@@ -45,9 +45,9 @@ Browser (state in localStorage)                  Next.js route handlers (statele
 ## Security
 
 - The Anthropic key is read on the server only (`ANTHROPIC_API_KEY`, or an `ant auth login` profile). The browser never sees it.
-- Every route goes through one wrapper (`route()` in `src/lib/http.ts`): same-origin check, per-client rate limit, JSON-only bodies read with a hard byte cap (reading stops as soon as it is exceeded), and Zod validation.
+- Every route goes through one wrapper (`route()` in `src/lib/http.ts`): same-origin check, per-client rate limit, JSON-only bodies read with a hard byte cap (reading stops as soon as it is exceeded), strict UTF-8 decoding, and Zod validation. Compressed request bodies are refused, so nothing can expand past the cap or hide from edge inspection.
 - User material (evidence, questions, chat history, preferences) is wrapped in tags it cannot close or fake, and prompts tell the model to treat it as data, never instructions.
-- Strict security headers (CSP, `frame-ancestors 'none'`, `nosniff`, no referrer) and `Cache-Control: no-store` on the API.
+- Strict security headers: a CSP with `frame-ancestors 'none'`, `object-src 'none'` and `worker-src 'self'`, plus HSTS, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` set to same-origin, `nosniff`, no referrer, and `Cache-Control: no-store` on the API.
 - Nothing is stored on the server. Your workspace lives in your browser's localStorage; **Delete my data** clears it.
 - Model refusals, length limits, timeouts and API errors are mapped to clear user-facing messages without leaking internals.
 
@@ -56,8 +56,7 @@ Browser (state in localStorage)                  Next.js route handlers (statele
 - **Tokens:** the evidence block and system prompts use prompt caching, so follow-up questions read the evidence from cache. Effort is tuned per route (`low` for chat, `medium` for analysis, plan and story). Chat answers no longer repeat their citations in a separate list.
 - **No wasted generation:** each Claude call is tied to the browser request, so closing the tab or leaving the screen cancels it. One 290-second deadline covers every attempt, retries included, so nothing is generated after the function's 300-second limit.
 - **One parse:** the SDK validates structured output once. Each zod-to-JSON-Schema conversion is built once and reused.
-- **No round trip for parsing, and no frozen page:** files are parsed on the device, in a Web Worker (`src/lib/ingest.worker.ts`), so a few megabytes of input never block typing or scrolling; where workers are unavailable it falls back to parsing in place. Nothing is uploaded until you ask for analysis. The parser slices CSV fields instead of building them a character at a time, finds the date column once per file, reads calendar events in one pass, and stops as soon as the size budget is exceeded.
-- **Smaller requests:** the server keeps nothing between requests, so each AI step carries the evidence. Bodies over 32 KB are gzip-compressed in the browser (`CompressionStream`) and decompressed as they stream on the server; evidence shrinks several-fold. The size cap is measured after decompression, so a small "zip bomb" is refused early, and the body is decoded once rather than grown chunk by chunk.
+- **No round trip for parsing, and no frozen page:** files are parsed on the device, in a same-origin Web Worker (`src/lib/ingest.worker.ts`) that checks every message before parsing, so a few megabytes of input never block typing or scrolling; where workers are unavailable it falls back to parsing in place. Nothing is uploaded until you ask for analysis. The parser slices CSV fields instead of building them a character at a time, finds the date column once per file, reads calendar events in one pass, and stops as soon as the size budget is exceeded.
 - **Storage:** the workspace is saved one slice per key, only for the slices that changed, when the browser is idle, and flushed when the page is hidden. Sending a chat message writes the chat, not the evidence. If the browser refuses to save, you are told.
 - **Rendering:** state and actions are separate contexts; search lower-cases the evidence once per change and filters at low priority; source counts are one pass; chat messages and insight cards are memoised, so typing does not re-render them.
 - **Loading:** the four later screens and the sample data load on demand (preloaded when you hover or focus a tab). zod never ships to the browser.
@@ -69,7 +68,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 
 ## Testing
 
-`npm test` runs 117 Vitest tests:
+`npm test` runs 124 Vitest tests:
 - parsers, coverage, citations, search and the privacy boundary;
 - the grounding rules;
 - prompt building, including the tag-escaping defence;
@@ -77,7 +76,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 - storage, including migration and quota failure;
 - the rate limiter, with an injected clock;
 - the Claude client against a mocked SDK (refusal, truncation, cancellation, timeouts, error mapping);
-- request compression (including the zip-bomb cap) and the browser API helper;
+- request hardening (body cap, refused compression, strict UTF-8), the worker's input check, and the browser API helper;
 - every API route, end to end, with only the model replaced.
 
 ## Project layout
@@ -87,6 +86,7 @@ src/app/api/*/route.ts       analyze, ask, plan, story (read → call Claude →
 src/lib/constants.ts         enums and size limits shared by browser and server (no zod)
 src/lib/ingest.ts            parsers, evidence numbering, source-list rules
 src/lib/parse-sources.ts     runs the parser in a Web Worker (ingest.worker.ts), with a fallback
+src/lib/parse-protocol.ts    the worker's message types and input check
 src/lib/evidence.ts          coverage, citations, search, privacy boundary
 src/lib/grounding.ts         one rule set that checks model output against the evidence
 src/lib/prompts.ts           system prompts and per-request task builders

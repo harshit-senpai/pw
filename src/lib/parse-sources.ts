@@ -1,15 +1,7 @@
 import { AppError } from "./errors";
 import { buildEvidence, type Source } from "./ingest";
+import type { ParseReply, ParseRequest } from "./parse-protocol";
 import type { EvidenceItem } from "./schemas";
-
-export interface ParseRequest {
-  id: number;
-  sources: Source[];
-}
-
-export type ParseReply =
-  | { id: number; ok: true; evidence: EvidenceItem[] }
-  | { id: number; ok: false; message: string; status: number };
 
 let worker: Worker | null = null;
 let workerBroken = false;
