@@ -1,0 +1,11 @@
+Standup themes, collected by Priya. Not every week got written down.
+
+In January 2026 most standups were about the vendor migration. Blockers: sandbox access and unclear field mappings.
+
+During March 2026 standups ran long, often 30 minutes, because of incident follow-ups.
+
+By July 2026 standups were back to 10 minutes. Maker mornings mean fewer interruptions.
+
+In October 2026 there was a lot of excitement about savings goals. Support tickets about the goals screen were mostly feature requests, not bugs.
+
+People keep saying the on-call rota is "fine". Nobody has volunteered to join it.

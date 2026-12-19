@@ -1,0 +1,16 @@
+{
+  "service": "pocket-app",
+  "exported": "2026-12-31",
+  "incidents": [
+    { "date": "2026-02-09", "severity": "SEV3", "service": "payments", "minutes": 35, "after_hours": true, "summary": "Webhook retries piled up during a migration rehearsal" },
+    { "date": "2026-03-13", "severity": "SEV1", "service": "payments", "minutes": 140, "after_hours": false, "summary": "Card payments failed after the v3 release; rolled back twice" },
+    { "date": "2026-03-14", "severity": "SEV2", "service": "notifications", "minutes": 50, "after_hours": true, "summary": "Duplicate transfer notifications" },
+    { "date": "2026-03-21", "severity": "SEV2", "service": "login", "minutes": 60, "after_hours": true, "summary": "Session tokens expired early" },
+    { "date": "2026-04-02", "severity": "SEV2", "service": "payments", "minutes": 75, "after_hours": true, "summary": "New vendor rate limits hit at the start of the month" },
+    { "date": "2026-04-23", "severity": "SEV3", "service": "payments", "minutes": 20, "after_hours": false, "summary": "Reconciliation job slow after cutover" },
+    { "date": "2026-05-11", "severity": "SEV3", "service": "notifications", "minutes": 25, "after_hours": true, "summary": "Push notifications delayed" },
+    { "date": "2026-07-14", "severity": "SEV3", "service": "savings", "minutes": 15, "after_hours": false, "summary": "Chart rendering bug on small screens" },
+    { "date": "2026-09-17", "severity": "SEV3", "service": "payments", "minutes": 10, "after_hours": false, "summary": "Receipt emails delayed after the v4 release" },
+    { "date": "2026-11-06", "severity": "SEV3", "service": "login", "minutes": 12, "after_hours": false, "summary": "Password reset emails throttled" }
+  ]
+}

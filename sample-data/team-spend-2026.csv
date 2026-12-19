@@ -1,0 +1,14 @@
+date;category;item;amount_eur;notes
+2026-01-15;tools;CI minutes;420;
+2026-02-10;contractors;"Migration contractor; 2 weeks";9600;"over the 6,000 plan"
+2026-03-05;contractors;"Migration contractor; extension";7200;
+2026-03-18;food;War-room dinners;310;"3 nights"
+2026-04-08;contractors;"Migration contractor; final";4800;"total 21,600 against a 12,000 budget"
+2026-05-15;team;Farewell lunch (Ana);260;
+2026-06-10;offsite;"Lisbon offsite; travel and venue";6400;
+2026-07-01;tools;Test runner upgrade;180;
+2026-08-20;team;Summer lunch;140;
+2026-09-16;food;Release pizza;95;
+2026-10-08;team;Launch celebration;520;
+2026-11-12;recruiting;Job ads for two engineers;900;
+2026-12-04;team;Farewell lunch (Sam);240;
