@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useState } from "react";
+import { INSIGHT_KINDS, type InsightKind } from "@/lib/constants";
 import { formatMonth } from "@/lib/format";
 import type { Insight, Month } from "@/lib/schemas";
-import { Button, Card, ConfidenceBadge, EmptyState, ENERGY_STYLE, EvidenceChips, SectionHeading } from "./ui";
-import { useWorkspace } from "./WorkspaceProvider";
+import type { AnalysisState } from "@/lib/workspace";
+import { Button, Card, Checkbox, ConfidenceBadge, ENERGY_STYLE, EvidenceChips, PrivateBadge, SectionHeading } from "./ui";
+import { useActions } from "./WorkspaceProvider";
 
-const KIND_LABEL: Record<Insight["kind"], string> = {
+const KIND_LABEL: Record<InsightKind, string> = {
   pattern: "Pattern",
   turning_point: "Turning point",
   blind_spot: "Blind spot",
@@ -14,28 +16,10 @@ const KIND_LABEL: Record<Insight["kind"], string> = {
   drain: "Drain",
 };
 
-const FILTERS = ["all", "pattern", "turning_point", "blind_spot", "highlight", "drain"] as const;
+const FILTERS = ["all", ...INSIGHT_KINDS] as const;
 
-export function InsightsPanel({
-  onChallenge,
-  onGoToIngest,
-}: {
-  onChallenge: (insight: Insight) => void;
-  onGoToIngest: () => void;
-}) {
-  const { state, dispatch } = useWorkspace();
+export function InsightsPanel({ analysis, onChallenge }: { analysis: AnalysisState; onChallenge: (insightId: string) => void }) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("all");
-  const analysis = state.analysis;
-
-  if (!analysis) {
-    return (
-      <EmptyState
-        title="No insights yet"
-        body="Add your sources and run the analysis first. Every insight here will link back to the notes, events and rows it came from."
-        action={<Button onClick={onGoToIngest}>Bring your year</Button>}
-      />
-    );
-  }
 
   const shown = analysis.insights.filter((i) => filter === "all" || i.kind === filter);
   const active = shown.filter((i) => i.status !== "withdrawn");
@@ -45,7 +29,7 @@ export function InsightsPanel({
     <section aria-labelledby="insights-title">
       <SectionHeading id="insights-title" title="What your year shows" />
 
-      <Card className="bg-[#fffaf0]">
+      <Card className="bg-highlight">
         <p className="font-display text-2xl leading-snug">{analysis.headline}</p>
         <p className="mt-3 max-w-3xl leading-relaxed text-muted">{analysis.overview}</p>
       </Card>
@@ -72,11 +56,7 @@ export function InsightsPanel({
       <ul className="mt-4 grid gap-4 md:grid-cols-2">
         {active.map((ins) => (
           <li key={ins.id}>
-            <InsightCard
-              insight={ins}
-              onChallenge={() => onChallenge(ins)}
-              onTogglePrivate={() => dispatch({ type: "toggleInsightPrivate", id: ins.id })}
-            />
+            <InsightCard insight={ins} onChallenge={onChallenge} />
           </li>
         ))}
       </ul>
@@ -110,15 +90,15 @@ export function InsightsPanel({
   );
 }
 
-function InsightCard({
+/** Memoised: toggling one insight re-renders only that card. */
+const InsightCard = memo(function InsightCard({
   insight,
   onChallenge,
-  onTogglePrivate,
 }: {
   insight: Insight;
-  onChallenge: () => void;
-  onTogglePrivate: () => void;
+  onChallenge: (insightId: string) => void;
 }) {
+  const { dispatch } = useActions();
   return (
     <article className={`flex h-full flex-col rounded-2xl border bg-card p-5 ${insight.private ? "border-dashed border-muted" : "border-line"}`}>
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -127,32 +107,33 @@ function InsightCard({
         {insight.status === "revised" && (
           <span className="rounded-full bg-accent-soft px-2.5 py-0.5 font-semibold text-accent">Revised by you</span>
         )}
-        {insight.private && <span className="rounded-full bg-ink px-2.5 py-0.5 font-semibold text-white">Private</span>}
+        {insight.private && <PrivateBadge />}
       </div>
       <h4 className="mt-3 font-display text-xl leading-snug">{insight.title}</h4>
       <p className="mt-2 flex-1 leading-relaxed">{insight.claim}</p>
       <p className="mt-3 text-sm text-muted">{insight.evidence_note}</p>
       {insight.dropped_citations.length > 0 && (
-        <p className="mt-1 text-xs text-[#9c2f22]">
+        <p className="mt-1 text-xs text-danger">
           {insight.dropped_citations.length} cited item(s) did not exist and were removed.
         </p>
       )}
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-4">
         <EvidenceChips ids={insight.evidence_ids} title={insight.title} />
-        <Button variant="ghost" onClick={onChallenge} className="ml-auto">
+        <Button variant="ghost" onClick={() => onChallenge(insight.id)} className="ml-auto">
           Challenge
         </Button>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={insight.private} onChange={onTogglePrivate} className="size-4 accent-[var(--accent)]" />
-          Private
-        </label>
+        <Checkbox
+          label="Private"
+          checked={insight.private}
+          onChange={() => dispatch({ type: "toggleInsightPrivate", id: insight.id })}
+        />
       </div>
     </article>
   );
-}
+});
 
 function MonthStrip({ months }: { months: Month[] }) {
-  const { showEvidence } = useWorkspace();
+  const { showEvidence } = useActions();
   if (months.length === 0) return null;
   return (
     <div className="mt-8">

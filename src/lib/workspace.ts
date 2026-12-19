@@ -1,54 +1,45 @@
-import type { Coverage } from "./evidence";
-import type { AskResult, Confidence, EvidenceItem, Insight, InsightUpdate, Month, Plan, Story } from "./schemas";
+import type { Tone } from "./constants";
+import type { Source } from "./ingest";
+import type { AnalyzeResponse, AskResponse, EvidenceItem, Insight, InsightUpdate, PlanResponse, Preferences, Story } from "./schemas";
 
 /**
- * Everything the user has built lives in the browser (localStorage). The server is
- * stateless: each request carries the evidence it needs, and nothing is stored there.
+ * Everything the user has built lives in the browser. The server is stateless: each
+ * request carries the evidence it needs, and nothing is stored there. Values that
+ * can be computed from this state (coverage, the shareable preview) are not stored.
  */
 
-export interface SourceDraft {
-  name: string;
-  content: string;
-}
+export type AnalysisState = AnalyzeResponse;
 
-export interface AnalysisState {
-  headline: string;
-  overview: string;
-  gaps: string[];
-  insights: Insight[];
-  months: Month[];
-  createdAt: string;
-}
+export type Resolution = "applied" | "dismissed";
 
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   /** Present on assistant messages. */
-  result?: AskResult & { dropped_citations: string[] };
+  result?: AskResponse;
+  /** Present on user messages that challenged an insight. */
   challengeInsightId?: string;
-  /** Update ids the user has applied or dismissed. */
-  resolved?: Record<string, "applied" | "dismissed">;
+  /** Update decisions the user has made, by insight id. */
+  resolved?: Record<string, Resolution>;
 }
 
-export interface PlanState extends Plan {
-  total_hours: number;
-  fits: boolean;
-  preferences: { hoursPerWeek: number; priorities: string; constraints: string };
+export interface PlanState extends PlanResponse {
+  preferences: Preferences;
 }
 
 export interface StoryState {
   story: Story;
-  excluded: { evidence: number; insights: number; months: number };
-  tone: "warm" | "candid" | "playful" | "professional";
+  tone: Tone;
   audience: string;
 }
 
 export interface Workspace {
   version: 1;
-  sources: SourceDraft[];
+  sources: Source[];
   evidence: EvidenceItem[];
-  coverage: Coverage | null;
+  /** True when sources changed after the evidence was last built from them. */
+  evidenceStale: boolean;
   analysis: AnalysisState | null;
   chat: ChatMessage[];
   plan: PlanState | null;
@@ -59,7 +50,7 @@ export const EMPTY_WORKSPACE: Workspace = {
   version: 1,
   sources: [],
   evidence: [],
-  coverage: null,
+  evidenceStale: false,
   analysis: null,
   chat: [],
   plan: null,
@@ -67,10 +58,9 @@ export const EMPTY_WORKSPACE: Workspace = {
 };
 
 export type Action =
-  | { type: "load"; workspace: Workspace }
   | { type: "reset" }
-  | { type: "setSources"; sources: SourceDraft[] }
-  | { type: "setEvidence"; evidence: EvidenceItem[]; coverage: Coverage }
+  | { type: "setSources"; sources: Source[] }
+  | { type: "setEvidence"; evidence: EvidenceItem[] }
   | { type: "toggleEvidencePrivate"; id: string }
   | { type: "setSourcePrivate"; sourceId: string; private: boolean }
   | { type: "setAnalysis"; analysis: AnalysisState }
@@ -82,62 +72,51 @@ export type Action =
   | { type: "setPlan"; plan: PlanState }
   | { type: "setStory"; story: StoryState };
 
+/**
+ * What each kind of change invalidates, in one place. New evidence renumbers items,
+ * so everything built on the old set goes; a new analysis replaces the insights the
+ * chat, plan and story were built on; privacy and insight edits change what the story
+ * may contain.
+ */
+export const INVALIDATES = {
+  evidence: { analysis: null, chat: [], plan: null, story: null },
+  analysis: { chat: [], plan: null, story: null },
+  shareable: { story: null },
+} as const satisfies Record<string, Partial<Workspace>>;
+
 export function reducer(state: Workspace, action: Action): Workspace {
   switch (action.type) {
-    case "load":
-      return action.workspace;
     case "reset":
       return EMPTY_WORKSPACE;
     case "setSources":
-      return { ...state, sources: action.sources };
+      return { ...state, sources: action.sources, evidenceStale: true };
     case "setEvidence":
-      // New evidence renumbers items, so everything derived from the old set is cleared.
-      return {
-        ...state,
-        evidence: action.evidence,
-        coverage: action.coverage,
-        analysis: null,
-        chat: [],
-        plan: null,
-        story: null,
-      };
+      return { ...state, ...INVALIDATES.evidence, evidence: action.evidence, evidenceStale: false };
     case "toggleEvidencePrivate":
       return {
         ...state,
+        ...INVALIDATES.shareable,
         evidence: state.evidence.map((e) => (e.id === action.id ? { ...e, private: !e.private } : e)),
-        story: null,
       };
     case "setSourcePrivate":
       return {
         ...state,
+        ...INVALIDATES.shareable,
         evidence: state.evidence.map((e) => (e.sourceId === action.sourceId ? { ...e, private: action.private } : e)),
-        story: null,
       };
     case "setAnalysis":
-      return { ...state, analysis: action.analysis, chat: [], plan: null, story: null };
+      return { ...state, ...INVALIDATES.analysis, analysis: action.analysis };
     case "toggleInsightPrivate":
-      if (!state.analysis) return state;
-      return {
-        ...state,
-        analysis: {
-          ...state.analysis,
-          insights: state.analysis.insights.map((i) => (i.id === action.id ? { ...i, private: !i.private } : i)),
-        },
-        story: null,
-      };
+      return updateInsights(state, (insights) =>
+        insights.map((i) => (i.id === action.id ? { ...i, private: !i.private } : i)),
+      );
     case "addChat":
       return { ...state, chat: [...state.chat, action.message] };
     case "clearChat":
       return { ...state, chat: [] };
     case "applyUpdate": {
-      if (!state.analysis) return state;
-      const insights = applyInsightUpdate(state.analysis.insights, action.update);
-      return {
-        ...state,
-        analysis: { ...state.analysis, insights },
-        chat: markResolved(state.chat, action.messageId, action.update.insight_id, "applied"),
-        story: null,
-      };
+      const next = updateInsights(state, (insights) => applyInsightUpdate(insights, action.update));
+      return { ...next, chat: markResolved(state.chat, action.messageId, action.update.insight_id, "applied") };
     }
     case "dismissUpdate":
       return { ...state, chat: markResolved(state.chat, action.messageId, action.insightId, "dismissed") };
@@ -148,7 +127,12 @@ export function reducer(state: Workspace, action: Action): Workspace {
   }
 }
 
-function markResolved(chat: ChatMessage[], messageId: string, insightId: string, how: "applied" | "dismissed") {
+function updateInsights(state: Workspace, change: (insights: Insight[]) => Insight[]): Workspace {
+  if (!state.analysis) return state;
+  return { ...state, ...INVALIDATES.shareable, analysis: { ...state.analysis, insights: change(state.analysis.insights) } };
+}
+
+function markResolved(chat: ChatMessage[], messageId: string, insightId: string, how: Resolution) {
   return chat.map((m) => (m.id === messageId ? { ...m, resolved: { ...m.resolved, [insightId]: how } } : m));
 }
 
@@ -158,28 +142,15 @@ export function applyInsightUpdate(insights: Insight[], update: InsightUpdate): 
     if (ins.id !== update.insight_id) return ins;
     if (update.action === "withdraw") return { ...ins, status: "withdrawn" };
     if (update.action === "keep") return ins;
-    const confidence: Confidence = update.revised_confidence ?? ins.confidence;
     return {
       ...ins,
       title: update.revised_title?.trim() || ins.title,
       claim: update.revised_claim?.trim() || ins.claim,
-      confidence,
+      confidence: update.revised_confidence ?? ins.confidence,
       evidence_ids: update.evidence_ids.length > 0 ? update.evidence_ids : ins.evidence_ids,
       evidence_note: update.reason,
       status: "revised",
+      dropped_citations: [],
     };
   });
-}
-
-export const STORAGE_KEY = "year-in-review:v1";
-
-export function loadWorkspace(raw: string | null): Workspace {
-  if (!raw) return EMPTY_WORKSPACE;
-  try {
-    const parsed = JSON.parse(raw) as Partial<Workspace>;
-    if (parsed?.version !== 1 || !Array.isArray(parsed.evidence)) return EMPTY_WORKSPACE;
-    return { ...EMPTY_WORKSPACE, ...parsed } as Workspace;
-  } catch {
-    return EMPTY_WORKSPACE;
-  }
 }

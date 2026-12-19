@@ -1,55 +1,39 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { downloadText, postJson } from "@/lib/client";
+import { LIMITS } from "@/lib/constants";
 import { planToMarkdown } from "@/lib/markdown";
-import type { PlanState } from "@/lib/workspace";
-import { Button, Card, EmptyState, ErrorNote, SectionHeading, Working } from "./ui";
-import { useWorkspace } from "./WorkspaceProvider";
+import type { PlanResponse, Preferences } from "@/lib/schemas";
+import type { AnalysisState } from "@/lib/workspace";
+import { Button, Card, ErrorNote, SectionHeading, TextArea, Working } from "./ui";
+import { useAsyncAction } from "./useAsyncAction";
+import { useActions, useWorkspace } from "./WorkspaceProvider";
 
-export function PlanPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
-  const { state, dispatch } = useWorkspace();
+const { min: MIN_HOURS, max: MAX_HOURS } = LIMITS.hoursPerWeek;
+
+export function PlanPanel({ analysis }: { analysis: AnalysisState }) {
+  const { state } = useWorkspace();
+  const { dispatch } = useActions();
   const prev = state.plan?.preferences;
   const [hours, setHours] = useState(prev?.hoursPerWeek ?? 6);
   const [priorities, setPriorities] = useState(prev?.priorities ?? "");
   const [constraints, setConstraints] = useState(prev?.constraints ?? "");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const id = useId();
+  const { busy, error, run } = useAsyncAction();
+  const hoursId = useId();
 
-  if (!state.analysis) {
-    return (
-      <EmptyState
-        title="Your plan builds on your insights"
-        body="Analyse your year first. The plan will respond to the patterns and drains it finds, and to any you reshape."
-        action={<Button onClick={onGoToIngest}>Bring your year</Button>}
-      />
-    );
-  }
+  const nextYear = Number((analysis.months.at(-1)?.month ?? new Date().toISOString()).slice(0, 4)) + 1;
+  const titles = useMemo(() => new Map(analysis.insights.map((i) => [i.id, i.title])), [analysis.insights]);
 
-  const insights = state.analysis.insights;
-  const nextYear = Number((state.analysis.months.at(-1)?.month ?? new Date().toISOString()).slice(0, 4)) + 1;
-
-  async function generate() {
-    setBusy(true);
-    setError(null);
-    const preferences = { hoursPerWeek: hours, priorities: priorities.trim(), constraints: constraints.trim() };
-    try {
-      const plan = await postJson<Omit<PlanState, "preferences">>("/api/plan", {
-        insights,
-        months: state.analysis!.months,
-        preferences,
-      });
+  const generate = () =>
+    run(async (signal) => {
+      const preferences: Preferences = { hoursPerWeek: hours, priorities: priorities.trim(), constraints: constraints.trim() };
+      const plan = await postJson<PlanResponse>("/api/plan", { insights: analysis.insights, months: analysis.months, preferences }, signal);
       dispatch({ type: "setPlan", plan: { ...plan, preferences } });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
 
   const plan = state.plan;
-  const titleFor = (insightId: string) => insights.find((i) => i.id === insightId)?.title ?? insightId;
+  const fits = plan ? plan.total_hours <= plan.preferences.hoursPerWeek : true;
 
   return (
     <section aria-labelledby="plan-title">
@@ -68,48 +52,36 @@ export function PlanPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
           className="grid gap-4 md:grid-cols-[10rem_1fr_1fr]"
         >
           <div>
-            <label htmlFor={`${id}-hours`} className="block text-sm font-medium">
+            <label htmlFor={hoursId} className="block text-sm font-medium">
               Hours per week
             </label>
             <input
-              id={`${id}-hours`}
+              id={hoursId}
               type="number"
-              min={1}
-              max={80}
+              min={MIN_HOURS}
+              max={MAX_HOURS}
               value={hours}
-              onChange={(e) => setHours(Math.min(80, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => setHours(Math.min(MAX_HOURS, Math.max(MIN_HOURS, Number(e.target.value) || MIN_HOURS)))}
               className="mt-1 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm"
             />
             <p className="mt-1 text-xs text-muted">Outside your day job</p>
           </div>
-          <div>
-            <label htmlFor={`${id}-pri`} className="block text-sm font-medium">
-              What matters most next year?
-            </label>
-            <textarea
-              id={`${id}-pri`}
-              value={priorities}
-              onChange={(e) => setPriorities(e.target.value)}
-              rows={3}
-              maxLength={1000}
-              placeholder="e.g. keep running, grow as a lead without losing design time"
-              className="mt-1 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label htmlFor={`${id}-con`} className="block text-sm font-medium">
-              Constraints
-            </label>
-            <textarea
-              id={`${id}-con`}
-              value={constraints}
-              onChange={(e) => setConstraints(e.target.value)}
-              rows={3}
-              maxLength={1000}
-              placeholder="e.g. budget, a move in June, caring for a parent"
-              className="mt-1 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm"
-            />
-          </div>
+          <TextArea
+            label="What matters most next year?"
+            value={priorities}
+            onChange={(e) => setPriorities(e.target.value)}
+            rows={3}
+            maxLength={LIMITS.preferences}
+            placeholder="e.g. keep running, grow as a lead without losing design time"
+          />
+          <TextArea
+            label="Constraints"
+            value={constraints}
+            onChange={(e) => setConstraints(e.target.value)}
+            rows={3}
+            maxLength={LIMITS.preferences}
+            placeholder="e.g. budget, a move in June, caring for a parent"
+          />
           <div className="flex flex-wrap items-center gap-4 md:col-span-3">
             <Button type="submit" busy={busy}>
               {plan ? "Rebuild plan" : "Build my plan"}
@@ -124,7 +96,7 @@ export function PlanPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
 
       {plan && (
         <div className="mt-6 space-y-5">
-          <Card className="bg-[#fffaf0]">
+          <Card className="bg-highlight">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="max-w-3xl">
                 <p className="text-sm font-semibold tracking-wide text-accent uppercase">Theme for {nextYear}</p>
@@ -147,7 +119,9 @@ export function PlanPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
                   </div>
                   <p className="mt-2 text-sm leading-relaxed">{g.why}</p>
                   {g.linked_insight_ids.length > 0 && (
-                    <p className="mt-2 text-xs text-muted">Responds to: {g.linked_insight_ids.map(titleFor).join(" · ")}</p>
+                    <p className="mt-2 text-xs text-muted">
+                      Responds to: {g.linked_insight_ids.map((id) => titles.get(id) ?? id).join(" · ")}
+                    </p>
                   )}
                   <ol className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {g.milestones.map((m) => (
@@ -158,18 +132,18 @@ export function PlanPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
                     ))}
                   </ol>
                   <dl className="mt-4 space-y-2 text-sm">
-                    <div>
-                      <dt className="inline font-semibold">Weekly habit: </dt>
-                      <dd className="inline">{g.weekly_habit}</dd>
-                    </div>
-                    <div>
-                      <dt className="inline font-semibold">Risk: </dt>
-                      <dd className="inline">{g.risk}</dd>
-                    </div>
-                    <div>
-                      <dt className="inline font-semibold">Guardrail: </dt>
-                      <dd className="inline">{g.guardrail}</dd>
-                    </div>
+                    {(
+                      [
+                        ["Weekly habit", g.weekly_habit],
+                        ["Risk", g.risk],
+                        ["Guardrail", g.guardrail],
+                      ] as const
+                    ).map(([term, detail]) => (
+                      <div key={term}>
+                        <dt className="inline font-semibold">{term}: </dt>
+                        <dd className="inline">{detail}</dd>
+                      </div>
+                    ))}
                   </dl>
                 </article>
               </li>
@@ -187,13 +161,11 @@ export function PlanPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
                 </ul>
               </Card>
             )}
-            <Card className={plan.fits ? "" : "border-[#e6c2bb]"}>
+            <Card className={fits ? "" : "border-danger-line"}>
               <h3 className="font-display text-xl">Capacity check</h3>
               <p className="mt-2 text-sm font-semibold">
                 {plan.total_hours} of {plan.preferences.hoursPerWeek} hours per week{" "}
-                <span className={plan.fits ? "text-[#1f6b3a]" : "text-[#9c2f22]"}>
-                  {plan.fits ? "· fits" : "· over your limit"}
-                </span>
+                <span className={fits ? "text-success" : "text-danger"}>{fits ? "· fits" : "· over your limit"}</span>
               </p>
               <p className="mt-2 text-sm leading-relaxed">{plan.capacity_check}</p>
             </Card>

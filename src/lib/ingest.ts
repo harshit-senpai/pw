@@ -1,16 +1,16 @@
-import type { EvidenceItem, SourceKind } from "./schemas";
+import { ACCEPTED_EXTENSIONS, LIMITS, type SourceKind } from "./constants";
+import { AppError } from "./errors";
+import { LONG_MONTHS, pad2 } from "./format";
+import type { EvidenceItem } from "./schemas";
 
 /**
  * Turns whatever the user brings (journals, calendar exports, CSVs, JSON, notes)
  * into a flat list of small, dated, citable evidence items. Parsing is deterministic
- * so every insight the model produces can point back to an exact item.
+ * and has no server dependencies, so it runs in the browser: raw files never leave
+ * the device, and only the numbered items are sent when the user asks for analysis.
  */
 
-export const MAX_ITEM_CHARS = 1500;
-/** Roughly 100k tokens of evidence; beyond this we ask the user to trim instead of silently dropping data. */
-export const MAX_TOTAL_CHARS = 400_000;
-
-export interface RawSource {
+export interface Source {
   name: string;
   content: string;
 }
@@ -21,34 +21,28 @@ export interface ParsedItem {
   text: string;
 }
 
-const MONTHS = [
-  "january",
-  "february",
-  "march",
-  "april",
-  "may",
-  "june",
-  "july",
-  "august",
-  "september",
-  "october",
-  "november",
-  "december",
-];
-
-const pad = (n: number) => String(n).padStart(2, "0");
+const MONTHS = LONG_MONTHS.map((m) => m.toLowerCase());
 
 function validYmd(y: number, m: number, d: number): string | null {
   if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (dt.getUTCMonth() !== m - 1) return null;
-  return `${y}-${pad(m)}-${pad(d)}`;
+  return `${y}-${pad2(m)}-${pad2(d)}`;
 }
 
-function monthIndex(name: string): number {
+/** 1-based month for "March", "mar" or "Sept"; 0 when the word is not a month. */
+function monthNumber(name: string): number {
   const lower = name.toLowerCase();
-  return MONTHS.findIndex((m) => m === lower || (lower.length >= 3 && m.startsWith(lower)));
+  return MONTHS.findIndex((m) => m === lower || (lower.length >= 3 && m.startsWith(lower))) + 1;
 }
+
+const ISO_DATE = /\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/;
+const COMPACT_DATE = /\b(\d{4})(\d{2})(\d{2})(?:T\d{4,6}Z?)?\b/;
+const SLASH_DATE = /\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b/;
+const MONTH_DAY_YEAR = /\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/;
+const DAY_MONTH_YEAR = /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b/;
+const MONTH_YEAR = /\b([A-Za-z]{3,9})\.?\s+(\d{4})\b/;
+const ISO_MONTH = /\b(\d{4})-(\d{2})\b/;
 
 /**
  * Finds the first date in a string. Returns `YYYY-MM-DD`, or `YYYY-MM` when only a
@@ -58,38 +52,38 @@ function monthIndex(name: string): number {
 export function extractDate(input: string): string | null {
   const s = input.trim();
 
-  let m = s.match(/\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+  let m = s.match(ISO_DATE);
   if (m) return validYmd(+m[1], +m[2], +m[3]);
 
-  m = s.match(/\b(\d{4})(\d{2})(\d{2})(?:T\d{4,6}Z?)?\b/);
+  m = s.match(COMPACT_DATE);
   if (m) {
     const d = validYmd(+m[1], +m[2], +m[3]);
     if (d) return d;
   }
 
-  m = s.match(/\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b/);
+  m = s.match(SLASH_DATE);
   if (m) {
     const a = +m[1];
     const b = +m[2];
     return a > 12 ? validYmd(+m[3], b, a) : validYmd(+m[3], a, b);
   }
 
-  // "March 3, 2026" / "Mar 3 2026"
-  m = s.match(/\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/);
-  if (m && monthIndex(m[1]) >= 0) return validYmd(+m[3], monthIndex(m[1]) + 1, +m[2]);
+  m = s.match(MONTH_DAY_YEAR); // "March 3, 2026" / "Mar 3 2026"
+  let month = m ? monthNumber(m[1]) : 0;
+  if (m && month) return validYmd(+m[3], month, +m[2]);
 
-  // "3 March 2026"
-  m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b/);
-  if (m && monthIndex(m[2]) >= 0) return validYmd(+m[3], monthIndex(m[2]) + 1, +m[1]);
+  m = s.match(DAY_MONTH_YEAR); // "3 March 2026"
+  month = m ? monthNumber(m[2]) : 0;
+  if (m && month) return validYmd(+m[3], month, +m[1]);
 
-  // "March 2026" -> month granularity
-  m = s.match(/\b([A-Za-z]{3,9})\.?\s+(\d{4})\b/);
-  if (m && monthIndex(m[1]) >= 0) {
+  m = s.match(MONTH_YEAR); // "March 2026" -> month granularity
+  month = m ? monthNumber(m[1]) : 0;
+  if (m && month) {
     const y = +m[2];
-    if (y >= 1900 && y <= 2100) return `${y}-${pad(monthIndex(m[1]) + 1)}`;
+    if (y >= 1900 && y <= 2100) return `${y}-${pad2(month)}`;
   }
 
-  m = s.match(/\b(\d{4})-(\d{2})\b/);
+  m = s.match(ISO_MONTH);
   if (m && +m[2] >= 1 && +m[2] <= 12) return `${m[1]}-${m[2]}`;
 
   return null;
@@ -97,59 +91,79 @@ export function extractDate(input: string): string | null {
 
 // ---------- CSV ----------
 
-/** RFC 4180-style parser: quoted fields, escaped quotes, embedded commas and newlines. */
+const isLineBreak = (c: string | undefined) => c === "\n" || c === "\r";
+
+/**
+ * RFC 4180-style parser: quoted fields, escaped quotes, embedded delimiters and newlines.
+ * Fields are sliced out of the input in one step rather than built a character at a time.
+ */
 export function parseCsvRows(input: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
+  const n = input.length;
   let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
+  let i = 0;
 
-  for (let i = 0; i < input.length; i++) {
-    const c = input[i];
-    if (inQuotes) {
-      if (c === '"') {
-        if (input[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else inQuotes = false;
-      } else field += c;
-      continue;
+  while (i < n) {
+    let field = "";
+    if (input[i] === '"') {
+      // Quoted field: copy runs between quotes, turning each "" into ".
+      let start = ++i;
+      for (;;) {
+        const q = input.indexOf('"', i);
+        if (q === -1) {
+          field += input.slice(start);
+          i = n;
+          break;
+        }
+        if (input[q + 1] === '"') {
+          field += input.slice(start, q + 1);
+          i = start = q + 2;
+          continue;
+        }
+        field += input.slice(start, q);
+        i = q + 1;
+        break;
+      }
+      // Anything between the closing quote and the next delimiter is dropped, as in most readers.
+      while (i < n && input[i] !== delimiter && !isLineBreak(input[i])) i++;
+    } else {
+      const start = i;
+      while (i < n && input[i] !== delimiter && !isLineBreak(input[i])) i++;
+      field = input.slice(start, i);
     }
-    if (c === '"') inQuotes = true;
-    else if (c === delimiter) {
-      row.push(field);
-      field = "";
-    } else if (c === "\n" || c === "\r") {
-      if (c === "\r" && input[i + 1] === "\n") i++;
-      row.push(field);
+    row.push(field);
+
+    if (input[i] === delimiter) {
+      i++;
+      if (i === n) row.push(""); // trailing delimiter means one more empty field
+    } else {
+      if (input[i] === "\r" && input[i + 1] === "\n") i++;
+      i++;
       rows.push(row);
       row = [];
-      field = "";
-    } else field += c;
+    }
   }
-  if (field !== "" || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
+  if (row.length > 0) rows.push(row);
   return rows.filter((r) => r.some((v) => v.trim() !== ""));
 }
 
 const DATE_HEADERS = /^(date|day|when|start|start date|start_date|dtstart|timestamp|created|created_at|time)$/i;
+const isDateHeader = (key: string) => DATE_HEADERS.test(key.trim());
 
-function recordToItem(record: Record<string, string>, kind: SourceKind): ParsedItem | null {
-  const entries = Object.entries(record).filter(([, v]) => v != null && String(v).trim() !== "");
-  if (entries.length === 0) return null;
+/** One record (CSV row or JSON object) as an item. `dateKey` is the column known to hold the date, if any. */
+function recordToItem(entries: [string, string][], kind: SourceKind, dateKey?: string): ParsedItem | null {
+  const filled = entries.filter(([, v]) => v.trim() !== "");
+  if (filled.length === 0) return null;
 
-  let date: string | null = null;
-  const dateKey = entries.find(([k]) => DATE_HEADERS.test(k.trim()));
-  if (dateKey) date = extractDate(String(dateKey[1]));
+  const key = dateKey ?? filled.find(([k]) => isDateHeader(k))?.[0];
+  let date = key ? extractDate(filled.find(([k]) => k === key)?.[1] ?? "") : null;
   if (!date) {
-    for (const [, v] of entries) {
-      date = extractDate(String(v));
+    for (const [, v] of filled) {
+      date = extractDate(v);
       if (date) break;
     }
   }
-  const text = entries.map(([k, v]) => `${k.trim()}: ${String(v).trim()}`).join("; ");
+  const text = filled.map(([k, v]) => `${k.trim()}: ${v.trim()}`).join("; ");
   return { kind, date, text };
 }
 
@@ -160,15 +174,21 @@ function detectDelimiter(firstLine: string): string {
 }
 
 export function parseCsv(content: string): ParsedItem[] {
-  const delimiter = detectDelimiter(content.split(/\r?\n/, 1)[0] ?? "");
+  const lineEnd = content.search(/\r?\n/);
+  const delimiter = detectDelimiter(lineEnd === -1 ? content : content.slice(0, lineEnd));
   const rows = parseCsvRows(content, delimiter);
   if (rows.length < 2) return [];
   const headers = rows[0].map((h, i) => h.trim() || `column ${i + 1}`);
+  // The date column is the same for every row, so find it once.
+  const dateKey = headers.find(isDateHeader);
   const items: ParsedItem[] = [];
-  for (const r of rows.slice(1)) {
-    const record: Record<string, string> = {};
-    headers.forEach((h, i) => (record[h] = r[i] ?? ""));
-    const item = recordToItem(record, "csv");
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const item = recordToItem(
+      headers.map((h, i) => [h, row[i] ?? ""]),
+      "csv",
+      dateKey,
+    );
     if (item) items.push(item);
   }
   return items;
@@ -176,30 +196,46 @@ export function parseCsv(content: string): ParsedItem[] {
 
 // ---------- ICS (calendar) ----------
 
+const ICS_FIELDS = new Set(["SUMMARY", "DESCRIPTION", "LOCATION", "DTSTART", "DTEND"]);
+const ICS_PROPERTY = /^([A-Z-]+)(?:;[^:]*)?:(.*)$/;
+
+function unescapeIcs(value: string): string {
+  return value.replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").trim();
+}
+
 export function parseIcs(content: string): ParsedItem[] {
-  // Unfold continuation lines (RFC 5545 §3.1).
-  const unfolded = content.replace(/\r?\n[ \t]/g, "");
-  const events = unfolded.split(/BEGIN:VEVENT/).slice(1);
+  // Unfold continuation lines (RFC 5545 §3.1), then read each event's properties in one pass.
+  const lines = content.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
   const items: ParsedItem[] = [];
-  for (const block of events) {
-    const body = block.split(/END:VEVENT/)[0];
-    const get = (name: string) => {
-      const m = body.match(new RegExp(`^${name}(?:;[^:\\r\\n]*)?:(.*)$`, "m"));
-      return m ? m[1].replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").trim() : "";
-    };
-    const summary = get("SUMMARY");
-    const description = get("DESCRIPTION");
-    const location = get("LOCATION");
-    const start = get("DTSTART");
-    const end = get("DTEND");
-    if (!summary && !description) continue;
-    const parts = [`Event: ${summary || "(untitled)"}`];
-    if (start && end) parts.push(`Time: ${start} to ${end}`);
-    if (location) parts.push(`Location: ${location}`);
-    if (description) parts.push(`Notes: ${description}`);
-    items.push({ kind: "calendar", date: extractDate(start), text: parts.join("; ") });
+  let event: Map<string, string> | null = null;
+
+  for (const line of lines) {
+    if (line === "BEGIN:VEVENT") {
+      event = new Map();
+    } else if (line === "END:VEVENT" && event) {
+      const item = eventToItem(event);
+      if (item) items.push(item);
+      event = null;
+    } else if (event) {
+      const m = line.match(ICS_PROPERTY);
+      if (m && ICS_FIELDS.has(m[1]) && !event.has(m[1])) event.set(m[1], unescapeIcs(m[2]));
+    }
   }
   return items;
+}
+
+function eventToItem(event: Map<string, string>): ParsedItem | null {
+  const summary = event.get("SUMMARY") ?? "";
+  const description = event.get("DESCRIPTION") ?? "";
+  if (!summary && !description) return null;
+  const start = event.get("DTSTART") ?? "";
+  const end = event.get("DTEND") ?? "";
+  const location = event.get("LOCATION");
+  const parts = [`Event: ${summary || "(untitled)"}`];
+  if (start && end) parts.push(`Time: ${start} to ${end}`);
+  if (location) parts.push(`Location: ${location}`);
+  if (description) parts.push(`Notes: ${description}`);
+  return { kind: "calendar", date: extractDate(start), text: parts.join("; ") };
 }
 
 // ---------- JSON ----------
@@ -229,14 +265,14 @@ export function parseJson(content: string): ParsedItem[] {
     return parseText(content, "notes");
   }
   const records = findRecordArray(data);
-  if (!records) return [{ kind: "json", date: null, text: JSON.stringify(data).slice(0, MAX_ITEM_CHARS) }];
+  // Not a list of records: keep the whole document; parseSource splits it if it is long.
+  if (!records) return [{ kind: "json", date: null, text: JSON.stringify(data) }];
   const items: ParsedItem[] = [];
   for (const rec of records) {
-    const flat: Record<string, string> = {};
-    for (const [k, v] of Object.entries(rec)) {
-      flat[k] = typeof v === "object" ? JSON.stringify(v) : String(v ?? "");
-    }
-    const item = recordToItem(flat, "json");
+    const entries = Object.entries(rec).map(
+      ([k, v]): [string, string] => [k, typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")],
+    );
+    const item = recordToItem(entries, "json");
     if (item) items.push(item);
   }
   return items;
@@ -250,26 +286,30 @@ function headingDate(line: string): string | null {
   if (t.length === 0 || t.length > 120) return null;
   const stripped = t.replace(/^[#>*\-\s]+/, "");
   // Only a date at the start of the line opens an entry; dates mid-sentence do not.
-  const startsLikeDate = /^\d/.test(stripped) || monthIndex(stripped.split(/[\s.,]/)[0]) >= 0;
+  const startsLikeDate = /^\d/.test(stripped) || monthNumber(stripped.split(/[\s.,]/)[0]) > 0;
   return startsLikeDate ? extractDate(stripped.slice(0, 40)) : null;
 }
 
+const MARKDOWN_HEADING = /^#{1,6}\s/;
+
+/** An undated item made only of Markdown headings ("# Journal 2026") labels the file; it is not evidence. */
+function isContent(item: ParsedItem): boolean {
+  if (item.date !== null) return true;
+  return !item.text.split("\n").every((line) => line.trim() === "" || MARKDOWN_HEADING.test(line.trim()));
+}
+
 export function parseText(content: string, kind: SourceKind = "journal"): ParsedItem[] {
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const normalised = content.replace(/\r\n?/g, "\n");
   const entries: ParsedItem[] = [];
   let current: { date: string | null; lines: string[] } | null = null;
   let sawDate = false;
 
   const flush = () => {
-    if (!current) return;
-    const text = current.lines.join("\n").trim();
-    // A lone title line ("# Journal 2026") is a label for the file, not evidence.
-    if (text && !(current.date === null && /^#{1,6} [^\n]*$/.test(text))) {
-      entries.push({ kind, date: current.date, text });
-    }
+    const text = current?.lines.join("\n").trim();
+    if (current && text) entries.push({ kind, date: current.date, text });
   };
 
-  for (const line of lines) {
+  for (const line of normalised.split("\n")) {
     const d = headingDate(line);
     if (d) {
       sawDate = true;
@@ -277,31 +317,31 @@ export function parseText(content: string, kind: SourceKind = "journal"): Parsed
       // Keep any text that follows the date on the same line.
       current = { date: d, lines: [line.trim()] };
     } else {
-      if (!current) current = { date: null, lines: [] };
+      current ??= { date: null, lines: [] };
       current.lines.push(line);
     }
   }
   flush();
 
-  if (sawDate) return entries.flatMap((e) => splitLong(e));
+  if (sawDate) return entries.filter(isContent);
 
   // No dated headings: fall back to paragraphs, each carrying any inline date.
-  return content
+  return normalised
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean)
-    .map((p) => ({ kind: "notes" as SourceKind, date: extractDate(p), text: p }))
-    .flatMap((e) => splitLong(e));
+    .map((p): ParsedItem => ({ kind: "notes", date: extractDate(p), text: p }))
+    .filter(isContent);
 }
 
 /** Splits an over-long entry into parts so nothing is cut off, keeping its date. */
-function splitLong(item: ParsedItem): ParsedItem[] {
-  if (item.text.length <= MAX_ITEM_CHARS) return [item];
+export function splitLong(item: ParsedItem, max: number = LIMITS.itemChars): ParsedItem[] {
+  if (item.text.length <= max) return [item];
   const parts: ParsedItem[] = [];
   let rest = item.text;
   while (rest.length > 0) {
-    let cut = rest.length <= MAX_ITEM_CHARS ? rest.length : rest.lastIndexOf(" ", MAX_ITEM_CHARS);
-    if (cut <= 0) cut = MAX_ITEM_CHARS;
+    let cut = rest.length <= max ? rest.length : rest.lastIndexOf(" ", max);
+    if (cut <= 0) cut = max;
     parts.push({ ...item, text: rest.slice(0, cut).trim() });
     rest = rest.slice(cut).trim();
   }
@@ -320,54 +360,80 @@ export function detectKind(name: string, content: string): "csv" | "ics" | "json
   return "text";
 }
 
-export function parseSource(source: RawSource): ParsedItem[] {
-  const kind = detectKind(source.name, source.content);
-  const items =
-    kind === "ics"
-      ? parseIcs(source.content)
-      : kind === "json"
-        ? parseJson(source.content)
-        : kind === "csv"
-          ? parseCsv(source.content)
-          : parseText(source.content, /retro|log|project/i.test(source.name) ? "notes" : "journal");
-  return items.flatMap(splitLong);
+/** Parses one source and splits long entries; this is the only place splitting happens. */
+export function parseSource(source: Source): ParsedItem[] {
+  let items: ParsedItem[];
+  switch (detectKind(source.name, source.content)) {
+    case "ics":
+      items = parseIcs(source.content);
+      break;
+    case "json":
+      items = parseJson(source.content);
+      break;
+    case "csv":
+      items = parseCsv(source.content);
+      break;
+    default:
+      items = parseText(source.content, /retro|log|project/i.test(source.name) ? "notes" : "journal");
+  }
+  return items.flatMap((item) => splitLong(item));
 }
 
-export class EvidenceTooLargeError extends Error {
-  constructor(public totalChars: number) {
+export class EvidenceTooLargeError extends AppError {
+  constructor() {
     super(
-      `These sources add up to ${totalChars.toLocaleString("en-US")} characters, over the ${MAX_TOTAL_CHARS.toLocaleString("en-US")} limit. Remove a source or trim it, so nothing is silently left out.`,
+      `These sources add up to more than ${LIMITS.evidenceChars.toLocaleString("en-US")} characters of evidence. Remove a source or trim it, so nothing is silently left out.`,
+      413,
     );
   }
 }
 
 /** Parses every source and numbers items E1..En in a stable order (by date, undated last). */
-export function buildEvidence(sources: RawSource[]): EvidenceItem[] {
+export function buildEvidence(sources: Source[]): EvidenceItem[] {
   const all: Omit<EvidenceItem, "id">[] = [];
+  let total = 0;
   sources.forEach((src, sIdx) => {
     for (const item of parseSource(src)) {
-      all.push({
-        sourceId: `S${sIdx + 1}`,
-        sourceName: src.name,
-        kind: item.kind,
-        date: item.date,
-        text: item.text,
-        private: false,
-      });
+      total += item.text.length;
+      // Stop as soon as the budget is exceeded instead of parsing everything first.
+      if (total > LIMITS.evidenceChars) throw new EvidenceTooLargeError();
+      all.push({ sourceId: `S${sIdx + 1}`, sourceName: src.name, kind: item.kind, date: item.date, text: item.text, private: false });
     }
   });
 
-  const total = all.reduce((n, i) => n + i.text.length, 0);
-  if (total > MAX_TOTAL_CHARS) throw new EvidenceTooLargeError(total);
+  // Array.prototype.sort is stable, so items on the same date keep their source order.
+  all.sort((a, b) => {
+    if (a.date === b.date) return 0;
+    if (!a.date) return 1;
+    if (!b.date) return -1;
+    return a.date < b.date ? -1 : 1;
+  });
+  return all.map((item, i) => ({ id: `E${i + 1}`, ...item }));
+}
 
-  const sorted = all
-    .map((item, order) => ({ item, order }))
-    .sort((a, b) => {
-      if (a.item.date && b.item.date && a.item.date !== b.item.date) return a.item.date < b.item.date ? -1 : 1;
-      if (a.item.date && !b.item.date) return -1;
-      if (!a.item.date && b.item.date) return 1;
-      return a.order - b.order;
-    });
+// ---------- Source list ----------
 
-  return sorted.map(({ item }, i) => ({ id: `E${i + 1}`, ...item }));
+const ACCEPTED = new RegExp(`\\.(${ACCEPTED_EXTENSIONS.join("|")})$`, "i");
+
+export function isAcceptedFile(name: string): boolean {
+  return ACCEPTED.test(name);
+}
+
+/** Adds sources, replacing any with the same name. Problems are reported for the UI, never thrown. */
+export function mergeSources(current: Source[], incoming: Source[]): { sources: Source[]; errors: string[] } {
+  const errors: string[] = [];
+  const merged = [...current];
+  for (const src of incoming) {
+    if (src.content.length > LIMITS.sourceChars) {
+      errors.push(`"${src.name}" is too large (over ${LIMITS.sourceChars.toLocaleString("en-US")} characters). Split it or trim it first.`);
+      continue;
+    }
+    const existing = merged.findIndex((s) => s.name === src.name);
+    if (existing >= 0) merged[existing] = src;
+    else merged.push(src);
+  }
+  if (merged.length > LIMITS.sources) {
+    return { sources: current, errors: [...errors, `You can add up to ${LIMITS.sources} sources.`] };
+  }
+  return { sources: merged, errors };
 }

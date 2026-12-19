@@ -1,24 +1,24 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import type { EvidenceItem } from "@/lib/schemas";
+import { useEffect, useMemo, useRef } from "react";
 import { formatDate } from "@/lib/format";
+import type { EvidenceItem } from "@/lib/schemas";
+import { PrivateBadge } from "./ui";
 
-/** Modal that shows the exact source items behind an insight or answer. */
+/** Modal that shows the exact source items behind an insight or answer. Closed when `ids` is null. */
 export function EvidenceDialog({
-  open,
+  ids,
   title,
-  items,
-  missing,
+  evidenceById,
   onClose,
 }: {
-  open: boolean;
+  ids: string[] | null;
   title: string;
-  items: EvidenceItem[];
-  missing: string[];
+  evidenceById: Map<string, EvidenceItem>;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const open = ids !== null;
 
   useEffect(() => {
     const el = ref.current;
@@ -26,6 +26,17 @@ export function EvidenceDialog({
     if (open && !el.open) el.showModal();
     if (!open && el.open) el.close();
   }, [open]);
+
+  const { items, missing } = useMemo(() => {
+    const items: EvidenceItem[] = [];
+    const missing: string[] = [];
+    for (const id of ids ?? []) {
+      const item = evidenceById.get(id);
+      if (item) items.push(item);
+      else missing.push(id);
+    }
+    return { items, missing };
+  }, [ids, evidenceById]);
 
   return (
     <dialog
@@ -50,7 +61,7 @@ export function EvidenceDialog({
               <span className="font-mono font-semibold text-ink">{e.id}</span>
               <span>{formatDate(e.date)}</span>
               <span>{e.sourceName}</span>
-              {e.private && <span className="rounded bg-ink px-1.5 py-0.5 text-[11px] font-medium text-white">Private</span>}
+              {e.private && <PrivateBadge />}
             </p>
             <p className="whitespace-pre-wrap text-sm leading-relaxed">{e.text}</p>
           </li>

@@ -27,8 +27,8 @@ Click **Try a sample year** to load a fictional designer's 2026 (journal, calend
 ```
 Browser (state in localStorage)                  Next.js route handlers (stateless)
 ───────────────────────────────                  ──────────────────────────────────
-1 Bring your year  ── sources ─────────────────▶ POST /api/ingest   parse → numbered evidence E1..En (no AI)
-   mark items/sources private                    
+1 Bring your year  parse files on the device → numbered evidence E1..En (no upload, no AI)
+   mark items/sources private
 2 Insights         ── evidence ────────────────▶ POST /api/analyze  Claude → insights, months, gaps
                                                    └ citations validated; unsupported claims downgraded
 3 Ask & challenge  ── evidence + insights + Q ──▶ POST /api/ask      Claude → cited answer, keep/revise/withdraw
@@ -36,41 +36,63 @@ Browser (state in localStorage)                  Next.js route handlers (statele
 5 Story            ── evidence + insights ─────▶ POST /api/story    private material removed BEFORE the model call
 ```
 
-- **Evidence first.** `src/lib/ingest.ts` deterministically parses Markdown/text journals (split on dated headings), CSV/TSV (quoted fields, any delimiter), iCalendar `.ics`, and JSON into small, dated items numbered `E1..En`. Long entries are split, never truncated; oversized uploads are refused with a message rather than silently cut.
-- **Grounding.** Every model call uses structured outputs (Zod schemas in `src/lib/schemas.ts`). `groundAnalysis` drops citations that point to non-existent items and lowers confidence when an insight loses its support or rests on a single item. Coverage per month is computed before any AI runs, so thin months are visible and passed to the model.
+- **Evidence first.** `src/lib/ingest.ts` deterministically parses Markdown/text journals (split on dated headings), CSV/TSV (quoted fields, any delimiter), iCalendar `.ics`, and JSON into small, dated items numbered `E1..En`. It runs in the browser, so raw files never leave the device. Long entries are split, never truncated; oversized input is refused with a message rather than silently cut.
+- **Grounding.** Every model call uses structured outputs (Zod schemas in `src/lib/schemas.ts`). One rule set in `src/lib/grounding.ts` (`groundClaim`) checks every citation against the real evidence and lowers confidence when support is missing, partly invented, or a single item. It applies to insights, month summaries, chat answers (whose citations are read from the answer text) and challenge revisions. Coverage per month is computed before any AI runs, so thin months are visible and passed to the model.
 - **Honesty.** Each insight carries a confidence level and a one-line note on how strong the evidence is; the analysis also lists what the data cannot answer and which sources would close each gap.
 - **Challenge and reshape.** Pick an insight and say why you disagree. Claude re-examines the evidence and proposes keep, revise or withdraw; you decide whether to apply it. Revised and withdrawn insights flow into the plan and story.
-- **Privacy.** Mark individual items, whole sources, or insights as private. `buildShareableContext` (server-side, unit-tested) removes private evidence, private or withdrawn insights, and anything that cites private evidence before the story prompt is built, so the model never sees it. Citation markers are stripped from the shared text.
+- **Privacy.** Mark individual items, whole sources, or insights as private. `buildShareableContext` (unit-tested, and enforced on the server) removes private evidence, private or withdrawn insights, and anything that cites private evidence before the story prompt is built, so the model never sees it. The story's evidence is sent without ids, so there is nothing to cite.
 
 ## Security
 
 - The Anthropic key is read on the server only (`ANTHROPIC_API_KEY`, or an `ant auth login` profile). The browser never sees it.
-- All request bodies are validated with Zod, capped in size, and must be JSON. Cross-origin POSTs are rejected; each AI route is rate-limited per IP (in-memory, single instance).
-- Evidence is wrapped in tagged blocks and prompts tell the model to treat it as data, never instructions; attempts to close the tag are neutralised.
+- Every route goes through one wrapper (`route()` in `src/lib/http.ts`): same-origin check, per-client rate limit, JSON-only bodies read with a hard byte cap (reading stops as soon as it is exceeded), and Zod validation.
+- User material (evidence, questions, chat history, preferences) is wrapped in tags it cannot close or fake, and prompts tell the model to treat it as data, never instructions.
 - Strict security headers (CSP, `frame-ancestors 'none'`, `nosniff`, no referrer) and `Cache-Control: no-store` on the API.
 - Nothing is stored on the server. Your workspace lives in your browser's localStorage; **Delete my data** clears it.
-- Model refusals, length limits and API errors are mapped to clear user-facing messages without leaking internals.
+- Model refusals, length limits, timeouts and API errors are mapped to clear user-facing messages without leaking internals.
 
 ## Efficiency
 
-- The evidence block and system prompts are sent with prompt caching, so follow-up questions about the same year are faster and cheaper.
-- Effort is tuned per route (`low` for chat answers, `medium` for analysis, plan and story); responses stream server-side to avoid timeouts.
-- Parsing, coverage, citation checks and privacy filtering are plain functions, with no extra model calls.
+- **Tokens:** the evidence block and system prompts use prompt caching, so follow-up questions read the evidence from cache. Effort is tuned per route (`low` for chat, `medium` for analysis, plan and story). Chat answers no longer repeat their citations in a separate list.
+- **No wasted generation:** each Claude call is tied to the browser request, so closing the tab or leaving the screen cancels it. One 290-second deadline covers every attempt, retries included, so nothing is generated after the function's 300-second limit.
+- **One parse:** the SDK validates structured output once. Each zod-to-JSON-Schema conversion is built once and reused.
+- **No round trip for parsing:** files are parsed on the device, so there is no upload or download of the evidence until you ask for analysis. The parser slices CSV fields instead of building them a character at a time, finds the date column once per file, reads calendar events in one pass, and stops as soon as the size budget is exceeded.
+- **Storage:** the workspace is saved one slice per key, only for the slices that changed, when the browser is idle, and flushed when the page is hidden. Sending a chat message writes the chat, not the evidence. If the browser refuses to save, you are told.
+- **Rendering:** state and actions are separate contexts; search lower-cases the evidence once per change and filters at low priority; source counts are one pass; chat messages and insight cards are memoised, so typing does not re-render them.
+- **Loading:** the four later screens and the sample data load on demand (preloaded when you hover or focus a tab). zod never ships to the browser.
+- **Server memory:** the rate limiter prunes expired entries in O(1) amortised time and caps the number of tracked clients.
 
 ## Accessibility
 
-Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings, labelled form controls, live regions for long-running AI steps, a native modal `<dialog>` for evidence, an accessible table behind the coverage chart, and energy labels that use text and symbols rather than colour alone. Respects `prefers-reduced-motion`. Layout reflows down to phone width.
+Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings, labelled form controls, live regions for long-running AI steps, a native modal `<dialog>` for evidence, an accessible table behind the coverage chart, and energy labels that use text and symbols rather than colour alone. Colours come from one set of named tokens. Respects `prefers-reduced-motion`. Layout reflows down to phone width.
+
+## Testing
+
+`npm test` runs 107 Vitest tests:
+- parsers, coverage, citations, search and the privacy boundary;
+- the grounding rules;
+- prompt building, including the tag-escaping defence;
+- the reducer and its invalidation rules;
+- storage, including migration and quota failure;
+- the rate limiter, with an injected clock;
+- the Claude client against a mocked SDK (refusal, truncation, cancellation, timeouts, error mapping);
+- every API route, end to end, with only the model replaced.
 
 ## Project layout
 
 ```
-src/app/api/*/route.ts     ingest, analyze, ask, plan, story, sample
-src/lib/ingest.ts          parsers and evidence numbering
-src/lib/evidence.ts        coverage, prompt formatting, citation grounding, privacy boundary
-src/lib/ai.ts              the single Claude client and structured-output call
-src/lib/prompts.ts         system prompts
-src/lib/schemas.ts         Zod contracts for requests and model outputs
-src/lib/workspace.ts       client state reducer and persistence
-src/components/*           the five screens and shared UI
-src/lib/__tests__/*        Vitest suites
+src/app/api/*/route.ts       analyze, ask, plan, story (read → call Claude → ground → respond)
+src/lib/constants.ts         enums and size limits shared by browser and server (no zod)
+src/lib/ingest.ts            parsers, evidence numbering, source-list rules
+src/lib/evidence.ts          coverage, citations, search, privacy boundary
+src/lib/grounding.ts         one rule set that checks model output against the evidence
+src/lib/prompts.ts           system prompts and per-request task builders
+src/lib/ai.ts                the single Claude client and structured-output call
+src/lib/http.ts              route wrapper: origin, rate limit, body cap, validation, errors
+src/lib/rate-limit.ts        bounded fixed-window limiter
+src/lib/schemas.ts           Zod contracts for requests, model outputs and responses
+src/lib/workspace.ts         client state reducer and invalidation rules
+src/lib/storage.ts           per-slice localStorage persistence
+src/components/              app shell, the five screens (ingest split into parts) and shared UI
+src/lib/__tests__/           Vitest suites and shared fixtures
 ```

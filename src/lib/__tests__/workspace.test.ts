@@ -1,33 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Insight } from "../schemas";
-import { applyInsightUpdate, EMPTY_WORKSPACE, loadWorkspace, reducer } from "../workspace";
+import { applyInsightUpdate, EMPTY_WORKSPACE, reducer } from "../workspace";
+import { analysedWorkspace, ev, insight, story, update } from "./fixtures";
 
-const base: Insight = {
-  id: "I1",
-  kind: "drain",
-  title: "Meetings ate May",
-  claim: "Original claim",
-  evidence_ids: ["E1"],
-  confidence: "high",
-  evidence_note: "note",
-  private: false,
-  status: "original",
-  dropped_citations: [],
-};
-
-const update = (action: "keep" | "revise" | "withdraw", extra = {}) => ({
-  insight_id: "I1",
-  action,
-  reason: "Because the user explained the context",
-  revised_title: null,
-  revised_claim: null,
-  revised_confidence: null,
-  evidence_ids: [],
-  ...extra,
-});
+const base = insight("I1", ["E1"], { confidence: "high", dropped_citations: ["E9"] });
 
 describe("applyInsightUpdate", () => {
-  it("revises title, claim and confidence and marks it revised", () => {
+  it("revises title, claim, confidence and citations, and marks it revised", () => {
     const [out] = applyInsightUpdate(
       [base],
       update("revise", { revised_title: "New title", revised_claim: "New claim", revised_confidence: "low", evidence_ids: ["E2"] }),
@@ -39,6 +17,7 @@ describe("applyInsightUpdate", () => {
       evidence_ids: ["E2"],
       status: "revised",
       evidence_note: "Because the user explained the context",
+      dropped_citations: [],
     });
   });
 
@@ -47,43 +26,69 @@ describe("applyInsightUpdate", () => {
     expect(out).toMatchObject({ title: base.title, claim: base.claim, confidence: "high", evidence_ids: ["E1"] });
   });
 
-  it("withdraws and keeps", () => {
-    expect(applyInsightUpdate([base], update("withdraw"))[0].status).toBe("withdrawn");
-    expect(applyInsightUpdate([base], update("keep"))[0]).toEqual(base);
+  it("withdraws and keeps, leaving other insights untouched", () => {
+    const other = insight("I2");
+    expect(applyInsightUpdate([base, other], update("withdraw"))[0].status).toBe("withdrawn");
+    expect(applyInsightUpdate([base, other], update("keep"))).toEqual([base, other]);
+    expect(applyInsightUpdate([base, other], update("withdraw"))[1]).toBe(other);
   });
 });
 
 describe("reducer", () => {
-  const withAnalysis = {
-    ...EMPTY_WORKSPACE,
-    evidence: [{ id: "E1", sourceId: "S1", sourceName: "a.md", kind: "journal" as const, date: null, text: "x", private: false }],
-    analysis: { headline: "", overview: "", gaps: [], insights: [base], months: [], createdAt: "" },
-    chat: [{ id: "m1", role: "assistant" as const, content: "hi" }],
-  };
+  const withStory = analysedWorkspace({
+    story: { story: story(), tone: "warm", audience: "" },
+    plan: { theme: "", rationale: "", goals: [], stop_doing: [], capacity_check: "", total_hours: 0, preferences: { hoursPerWeek: 6, priorities: "", constraints: "" } },
+  });
+
+  it("marks evidence stale when sources change, and fresh when evidence is rebuilt", () => {
+    const changed = reducer(withStory, { type: "setSources", sources: [] });
+    expect(changed.evidenceStale).toBe(true);
+    expect(changed.analysis).not.toBeNull(); // nothing is thrown away until the user re-reads
+    expect(reducer(changed, { type: "setEvidence", evidence: [ev("E1")] }).evidenceStale).toBe(false);
+  });
 
   it("new evidence clears everything derived from the old evidence", () => {
-    const s = reducer(withAnalysis, { type: "setEvidence", evidence: [], coverage: { months: [], undated: 0, total: 0 } });
-    expect(s.analysis).toBeNull();
-    expect(s.chat).toEqual([]);
+    const s = reducer(withStory, { type: "setEvidence", evidence: [] });
+    expect([s.analysis, s.plan, s.story, s.chat]).toEqual([null, null, null, []]);
   });
 
-  it("changing privacy invalidates the story", () => {
-    const withStory = { ...withAnalysis, story: { story: { title: "", subtitle: "", sections: [], by_the_numbers: [], closing: "" }, excluded: { evidence: 0, insights: 0, months: 0 }, tone: "warm" as const, audience: "" } };
-    expect(reducer(withStory, { type: "toggleEvidencePrivate", id: "E1" }).story).toBeNull();
-    expect(reducer(withStory, { type: "toggleInsightPrivate", id: "I1" }).story).toBeNull();
+  it("a new analysis clears the chat, plan and story built on the old one", () => {
+    const s = reducer(withStory, { type: "setAnalysis", analysis: withStory.analysis! });
+    expect([s.plan, s.story, s.chat]).toEqual([null, null, []]);
+    expect(s.evidence).toBe(withStory.evidence);
   });
 
-  it("applying an update records the resolution on the message", () => {
-    const s = reducer(withAnalysis, { type: "applyUpdate", messageId: "m1", update: update("withdraw") });
+  it("changing privacy invalidates only the story", () => {
+    for (const action of [
+      { type: "toggleEvidencePrivate", id: "E1" },
+      { type: "setSourcePrivate", sourceId: "S1", private: true },
+      { type: "toggleInsightPrivate", id: "I1" },
+    ] as const) {
+      const s = reducer(withStory, action);
+      expect(s.story).toBeNull();
+      expect(s.plan).toBe(withStory.plan);
+    }
+    expect(reducer(withStory, { type: "toggleEvidencePrivate", id: "E1" }).evidence[0].private).toBe(true);
+  });
+
+  it("applying an update changes the insight and records the resolution", () => {
+    const s = reducer(withStory, { type: "applyUpdate", messageId: "m1", update: update("withdraw") });
     expect(s.analysis!.insights[0].status).toBe("withdrawn");
     expect(s.chat[0].resolved).toEqual({ I1: "applied" });
+    expect(s.story).toBeNull();
   });
-});
 
-describe("loadWorkspace", () => {
-  it("falls back to empty on bad or old data", () => {
-    expect(loadWorkspace(null)).toBe(EMPTY_WORKSPACE);
-    expect(loadWorkspace("{nope")).toBe(EMPTY_WORKSPACE);
-    expect(loadWorkspace(JSON.stringify({ version: 0 }))).toBe(EMPTY_WORKSPACE);
+  it("dismissing an update leaves insights alone", () => {
+    const s = reducer(withStory, { type: "dismissUpdate", messageId: "m1", insightId: "I1" });
+    expect(s.analysis).toBe(withStory.analysis);
+    expect(s.chat[0].resolved).toEqual({ I1: "dismissed" });
+  });
+
+  it("insight actions are ignored before any analysis", () => {
+    expect(reducer(EMPTY_WORKSPACE, { type: "toggleInsightPrivate", id: "I1" })).toBe(EMPTY_WORKSPACE);
+  });
+
+  it("reset empties the workspace", () => {
+    expect(reducer(withStory, { type: "reset" })).toBe(EMPTY_WORKSPACE);
   });
 });

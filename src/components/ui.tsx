@@ -1,18 +1,17 @@
 "use client";
 
-import { Fragment } from "react";
-import type { Confidence } from "@/lib/schemas";
-import { useWorkspace } from "./WorkspaceProvider";
-
-export { formatDate, formatMonth } from "@/lib/format";
+import { memo, useId, useMemo } from "react";
+import type { Confidence } from "@/lib/constants";
+import { splitCitations } from "@/lib/evidence";
+import { useActions, useWorkspace } from "./WorkspaceProvider";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
 const VARIANTS: Record<Variant, string> = {
-  primary: "bg-accent text-white hover:bg-[#0b4844] disabled:bg-[#7fa6a3]",
+  primary: "bg-accent text-white hover:bg-accent-hover disabled:bg-accent-disabled",
   secondary: "border border-line bg-card text-ink hover:bg-paper disabled:text-muted",
   ghost: "text-accent hover:bg-accent-soft disabled:text-muted",
-  danger: "border border-[#e6c2bb] bg-card text-[#9c2f22] hover:bg-[#f9e1dc]",
+  danger: "border border-danger-line bg-card text-danger hover:bg-danger-soft",
 };
 
 export function Button({
@@ -45,18 +44,64 @@ export function Spinner() {
   );
 }
 
-const CONFIDENCE_STYLE: Record<Confidence, string> = {
-  high: "bg-[#e3f2e6] text-[#1f6b3a]",
-  medium: "bg-[#fbf0cf] text-[#6b4f00]",
-  low: "bg-[#f9e1dc] text-[#9c2f22]",
+// ---------- Form controls ----------
+
+const CONTROL = "mt-1 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm";
+
+interface FieldProps {
+  label: string;
+  /** Shown after the label in muted text, e.g. "optional". */
+  hint?: string;
+  className?: string;
+}
+
+function FieldShell({ label, hint, className = "", children }: FieldProps & { children: (id: string) => React.ReactNode }) {
+  const id = useId();
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="block text-sm font-medium">
+        {label} {hint && <span className="font-normal text-muted">({hint})</span>}
+      </label>
+      {children(id)}
+    </div>
+  );
+}
+
+export function TextInput({ label, hint, className, ...props }: FieldProps & React.InputHTMLAttributes<HTMLInputElement>) {
+  return <FieldShell {...{ label, hint, className }}>{(id) => <input id={id} {...props} className={CONTROL} />}</FieldShell>;
+}
+
+export function TextArea({ label, hint, className, ...props }: FieldProps & React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <FieldShell {...{ label, hint, className }}>{(id) => <textarea id={id} {...props} className={CONTROL} />}</FieldShell>;
+}
+
+export function Checkbox({
+  label,
+  ...props
+}: { label: React.ReactNode } & Omit<React.InputHTMLAttributes<HTMLInputElement>, "type">) {
+  return (
+    <label className="flex items-center gap-2 text-sm whitespace-nowrap">
+      <input type="checkbox" {...props} className="size-4 accent-[var(--accent)]" />
+      {label}
+    </label>
+  );
+}
+
+// ---------- Status ----------
+
+const CONFIDENCE_STYLE: Record<Confidence, { className: string; label: string }> = {
+  high: { className: "bg-success-soft text-success", label: "Strong evidence" },
+  medium: { className: "bg-warn-soft text-warn", label: "Some evidence" },
+  low: { className: "bg-danger-soft text-danger", label: "Thin evidence" },
 };
 
 export function ConfidenceBadge({ level }: { level: Confidence }) {
-  return (
-    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${CONFIDENCE_STYLE[level]}`}>
-      {level === "high" ? "Strong evidence" : level === "medium" ? "Some evidence" : "Thin evidence"}
-    </span>
-  );
+  const { className, label } = CONFIDENCE_STYLE[level];
+  return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${className}`}>{label}</span>;
+}
+
+export function PrivateBadge() {
+  return <span className="rounded-full bg-ink px-2.5 py-0.5 text-[11px] font-semibold text-white">Private</span>;
 }
 
 export const ENERGY_STYLE = {
@@ -69,7 +114,7 @@ export const ENERGY_STYLE = {
 export function ErrorNote({ message, onRetry }: { message: string | null; onRetry?: () => void }) {
   if (!message) return null;
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-[#e6c2bb] bg-[#fbeeea] px-4 py-3 text-sm text-[#7d2419]">
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-danger-line bg-danger-bg px-4 py-3 text-sm text-danger-ink">
       <span>{message}</span>
       {onRetry && (
         <button type="button" onClick={onRetry} className="font-semibold underline underline-offset-2">
@@ -93,8 +138,10 @@ export function Working({ active, label }: { active: boolean; label: string }) {
   );
 }
 
+// ---------- Evidence ----------
+
 export function EvidenceChips({ ids, title }: { ids: string[]; title: string }) {
-  const { showEvidence } = useWorkspace();
+  const { showEvidence } = useActions();
   if (ids.length === 0) return <span className="text-xs text-muted">No evidence cited</span>;
   return (
     <button
@@ -110,45 +157,33 @@ export function EvidenceChips({ ids, title }: { ids: string[]; title: string }) 
 }
 
 /** Renders model text, turning [E12] or [E3, E4] into buttons that open the evidence. */
-export function CitedText({
-  text,
-  className = "",
-  as: Tag = "p",
-}: {
-  text: string;
-  className?: string;
-  as?: "p" | "span";
-}) {
-  const { showEvidence, evidenceById } = useWorkspace();
-  const parts = text.split(/(\[(?:E\d{1,5}(?:\s*,\s*)?)+\])/g);
+export const CitedText = memo(function CitedText({ text, className = "" }: { text: string; className?: string }) {
+  const { evidenceById } = useWorkspace();
+  const { showEvidence } = useActions();
+  const parts = useMemo(() => splitCitations(text), [text]);
   return (
-    <Tag className={`whitespace-pre-wrap leading-relaxed ${className}`}>
+    <p className={`whitespace-pre-wrap leading-relaxed ${className}`}>
       {parts.map((part, i) => {
-        const ids = part.match(/E\d{1,5}/g);
-        if (!ids || !/^\[/.test(part)) return <Fragment key={i}>{withBold(part)}</Fragment>;
-        const known = ids.filter((id) => evidenceById.has(id));
+        if ("text" in part) return part.text;
+        const label = part.ids.join(", ");
+        const allKnown = part.ids.every((id) => evidenceById.has(id));
         return (
           <button
             key={i}
             type="button"
-            onClick={() => showEvidence(ids, `Evidence ${ids.join(", ")}`)}
-            className={`mx-0.5 rounded px-1 font-mono text-[0.8em] font-semibold ${known.length === ids.length ? "bg-accent-soft text-accent hover:underline" : "bg-[#f9e1dc] text-[#9c2f22]"}`}
-            aria-label={`View evidence ${ids.join(", ")}`}
+            onClick={() => showEvidence(part.ids, `Evidence ${label}`)}
+            className={`mx-0.5 rounded px-1 font-mono text-[0.8em] font-semibold ${allKnown ? "bg-accent-soft text-accent hover:underline" : "bg-danger-soft text-danger"}`}
+            aria-label={`View evidence ${label}`}
           >
-            {ids.join(", ")}
+            {label}
           </button>
         );
       })}
-    </Tag>
+    </p>
   );
-}
+});
 
-/** Models occasionally emit **bold** despite instructions; show it as bold rather than raw asterisks. */
-function withBold(text: string): React.ReactNode {
-  const pieces = text.split(/\*\*([^*\n]+)\*\*/g);
-  if (pieces.length === 1) return text;
-  return pieces.map((p, i) => (i % 2 === 1 ? <strong key={i}>{p}</strong> : <Fragment key={i}>{p}</Fragment>));
-}
+// ---------- Layout ----------
 
 export function SectionHeading({
   id,

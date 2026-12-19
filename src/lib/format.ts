@@ -1,5 +1,12 @@
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTH_NAMES = LONG_MONTHS.map((m) => m.slice(0, 3));
+
+export const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** "Mar" for 2026-03; used for compact chart labels. */
+export function shortMonth(ym: string): string {
+  return MONTH_NAMES[Number(ym.slice(5, 7)) - 1] ?? ym;
+}
 
 export function formatMonth(ym: string, long = false): string {
   const [y, m] = ym.split("-").map(Number);

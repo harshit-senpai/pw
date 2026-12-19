@@ -1,20 +1,23 @@
 import { z } from "zod";
+import { CONFIDENCE, ENERGY, INSIGHT_KINDS, LIMITS, SOURCE_KINDS, TONES } from "./constants";
 
 /**
- * Shared data contracts between the browser, the API routes and the model.
+ * Data contracts between the browser, the API routes and the model.
  *
  * Schemas named `*Output` are sent to Claude as structured-output formats, so they
  * avoid validation keywords (min/max/regex) that structured outputs do not accept.
- * Request schemas are stricter because they guard the server.
+ * Request schemas are strict because they guard the server.
+ * Client code imports only the types from here, so zod stays out of the browser bundle.
  */
+
+export type { Confidence, SourceKind, Tone } from "./constants";
 
 // ---------- Evidence ----------
 
-export const SOURCE_KINDS = ["journal", "calendar", "csv", "json", "notes"] as const;
-export type SourceKind = (typeof SOURCE_KINDS)[number];
+export const EVIDENCE_ID = /^E\d{1,5}$/;
 
 export const EvidenceItemSchema = z.object({
-  id: z.string().regex(/^E\d{1,5}$/),
+  id: z.string().regex(EVIDENCE_ID),
   sourceId: z.string().max(64),
   sourceName: z.string().max(200),
   kind: z.enum(SOURCE_KINDS),
@@ -23,27 +26,14 @@ export const EvidenceItemSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}(-\d{2})?$/)
     .nullable(),
-  text: z.string().max(4000),
+  text: z.string().max(LIMITS.itemChars),
   private: z.boolean(),
 });
 export type EvidenceItem = z.infer<typeof EvidenceItemSchema>;
 
 // ---------- Insights (model output) ----------
 
-export const INSIGHT_KINDS = [
-  "pattern",
-  "turning_point",
-  "blind_spot",
-  "highlight",
-  "drain",
-] as const;
-export const CONFIDENCE = ["high", "medium", "low"] as const;
-export const ENERGY = ["energising", "mixed", "draining", "unknown"] as const;
-
-export type Confidence = (typeof CONFIDENCE)[number];
-
 export const InsightOutput = z.object({
-  id: z.string().describe("Short stable id such as I1, I2"),
   kind: z.enum(INSIGHT_KINDS),
   title: z.string().describe("Six to ten words"),
   claim: z.string().describe("Two or three plain sentences stating the insight"),
@@ -74,8 +64,9 @@ export const AnalysisOutput = z.object({
 });
 export type Analysis = z.infer<typeof AnalysisOutput>;
 
-/** Insight as stored in the browser: model output plus user-controlled state. */
+/** Insight as stored in the browser: model output plus an id and user-controlled state. */
 export const InsightSchema = InsightOutput.extend({
+  id: z.string().max(20),
   private: z.boolean(),
   status: z.enum(["original", "revised", "withdrawn"]),
   /** Ids the model cited that do not exist; kept so the UI can be honest about it. */
@@ -95,18 +86,17 @@ export const InsightUpdateOutput = z.object({
   revised_confidence: z.enum(CONFIDENCE).nullable(),
   evidence_ids: z.array(z.string()),
 });
+export type InsightUpdate = z.infer<typeof InsightUpdateOutput>;
 
 export const AskOutput = z.object({
   answer: z.string().describe("Direct answer in plain prose. Cite evidence inline as [E12]."),
-  evidence_ids: z.array(z.string()),
   confidence: z.enum(CONFIDENCE),
   evidence_note: z.string().describe("One sentence on how well the evidence supports the answer"),
   insight_updates: z
     .array(InsightUpdateOutput)
     .describe("Only when the user challenges or reshapes an insight; otherwise empty"),
 });
-export type AskResult = z.infer<typeof AskOutput>;
-export type InsightUpdate = z.infer<typeof InsightUpdateOutput>;
+export type AskOutput = z.infer<typeof AskOutput>;
 
 // ---------- Plan ----------
 
@@ -150,55 +140,65 @@ export type Story = z.infer<typeof StoryOutput>;
 
 // ---------- Request bodies ----------
 
-const MAX_SOURCES = 12;
-export const MAX_SOURCE_CHARS = 300_000;
-
-export const IngestRequest = z.object({
-  sources: z
-    .array(
-      z.object({
-        name: z.string().trim().min(1).max(200),
-        content: z.string().min(1).max(MAX_SOURCE_CHARS),
-      }),
-    )
-    .min(1)
-    .max(MAX_SOURCES),
-});
-
-const EvidenceList = z.array(EvidenceItemSchema).min(1).max(3000);
-const InsightList = z.array(InsightSchema).max(60);
-const MonthList = z.array(MonthOutput).max(36);
+const EvidenceList = z.array(EvidenceItemSchema).min(1).max(LIMITS.evidenceItems);
+const InsightList = z.array(InsightSchema).max(LIMITS.insights);
+const MonthList = z.array(MonthOutput).max(LIMITS.months);
 
 export const AnalyzeRequest = z.object({
   evidence: EvidenceList,
-  focus: z.string().max(500).optional(),
+  focus: z.string().max(LIMITS.focus).optional(),
 });
 
 export const AskRequest = z.object({
   evidence: EvidenceList,
   insights: InsightList,
   history: z
-    .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(8000) }))
-    .max(20),
-  question: z.string().trim().min(1).max(2000),
+    .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(LIMITS.historyChars) }))
+    .max(LIMITS.historyTurns * 2),
+  question: z.string().trim().min(1).max(LIMITS.question),
   challengeInsightId: z.string().max(20).optional(),
 });
+
+const Preferences = z.object({
+  hoursPerWeek: z.number().int().min(LIMITS.hoursPerWeek.min).max(LIMITS.hoursPerWeek.max),
+  priorities: z.string().max(LIMITS.preferences),
+  constraints: z.string().max(LIMITS.preferences),
+});
+export type Preferences = z.infer<typeof Preferences>;
 
 export const PlanRequest = z.object({
   insights: InsightList.min(1),
   months: MonthList,
-  preferences: z.object({
-    hoursPerWeek: z.number().int().min(1).max(80),
-    priorities: z.string().max(1000),
-    constraints: z.string().max(1000),
-  }),
+  preferences: Preferences,
 });
 
 export const StoryRequest = z.object({
   evidence: EvidenceList,
   insights: InsightList,
   months: MonthList,
-  headline: z.string().max(500),
-  tone: z.enum(["warm", "candid", "playful", "professional"]),
-  audience: z.string().max(200),
+  tone: z.enum(TONES),
+  audience: z.string().max(LIMITS.audience),
 });
+
+// ---------- Response bodies (what each route returns after grounding) ----------
+
+export interface AnalyzeResponse {
+  headline: string;
+  overview: string;
+  gaps: string[];
+  insights: Insight[];
+  months: Month[];
+}
+
+export interface AskResponse extends AskOutput {
+  /** Valid citations found in the answer text. */
+  evidence_ids: string[];
+}
+
+export interface PlanResponse extends Plan {
+  total_hours: number;
+}
+
+export interface StoryResponse {
+  story: Story;
+}

@@ -16,6 +16,20 @@
   --draining-bg: #f9e1dc;
   --unknown: #555;
   --unknown-bg: #ececec;
+  /* Status colours, shared by badges, notes and warnings. */
+  --success: var(--energising);
+  --success-soft: var(--energising-bg);
+  --warn: #6b4f00;
+  --warn-soft: var(--mixed-bg);
+  --warn-line: #b08a3c;
+  --danger: var(--draining);
+  --danger-soft: var(--draining-bg);
+  --danger-line: #e6c2bb;
+  --danger-bg: #fbeeea;
+  --danger-ink: #7d2419;
+  --highlight: #fffaf0;
+  --accent-hover: #0b4844;
+  --accent-disabled: #7fa6a3;
 }
 
 @theme inline {
@@ -26,6 +40,19 @@
   --color-line: var(--line);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-disabled: var(--accent-disabled);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-line: var(--danger-line);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-ink: var(--danger-ink);
+  --color-highlight: var(--highlight);
   --font-sans: var(--font-sans-face);
   --font-display: var(--font-display-face);
 }

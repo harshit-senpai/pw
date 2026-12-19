@@ -1,66 +1,51 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { downloadText, postJson } from "@/lib/client";
+import { LIMITS, TONES, type Tone } from "@/lib/constants";
 import { buildShareableContext } from "@/lib/evidence";
 import { storyToMarkdown } from "@/lib/markdown";
-import type { StoryState } from "@/lib/workspace";
-import { Button, Card, EmptyState, ErrorNote, SectionHeading, Working } from "./ui";
-import { useWorkspace } from "./WorkspaceProvider";
+import type { StoryResponse } from "@/lib/schemas";
+import type { AnalysisState } from "@/lib/workspace";
+import { Button, Card, ErrorNote, SectionHeading, TextInput, Working } from "./ui";
+import { useAsyncAction } from "./useAsyncAction";
+import { useActions, useWorkspace } from "./WorkspaceProvider";
 
-const TONES = ["warm", "candid", "playful", "professional"] as const;
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function StoryPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
-  const { state, dispatch } = useWorkspace();
-  const [tone, setTone] = useState<StoryState["tone"]>(state.story?.tone ?? "warm");
+export function StoryPanel({ analysis }: { analysis: AnalysisState }) {
+  const { state } = useWorkspace();
+  const { dispatch } = useActions();
+  const [tone, setTone] = useState<Tone>(state.story?.tone ?? "warm");
   const [audience, setAudience] = useState(state.story?.audience ?? "friends and colleagues");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const id = useId();
+  const { busy, error, setError, run } = useAsyncAction();
+  const toneName = useId();
 
   // Same rule the server enforces, shown up front so the user knows what will be left out.
   const preview = useMemo(
-    () => (state.analysis ? buildShareableContext(state.evidence, state.analysis.insights, state.analysis.months) : null),
-    [state.evidence, state.analysis],
+    () => buildShareableContext(state.evidence, analysis.insights, analysis.months),
+    [state.evidence, analysis],
   );
 
-  if (!state.analysis || !preview) {
-    return (
-      <EmptyState
-        title="Your story comes from your insights"
-        body="Analyse your year first. Then you can turn it into something to share, leaving out anything you mark private."
-        action={<Button onClick={onGoToIngest}>Bring your year</Button>}
-      />
-    );
-  }
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
 
-  async function generate() {
-    setBusy(true);
-    setError(null);
-    try {
-      const data = await postJson<Omit<StoryState, "tone" | "audience">>("/api/story", {
-        evidence: state.evidence,
-        insights: state.analysis!.insights,
-        months: state.analysis!.months,
-        headline: state.analysis!.headline,
-        tone,
-        audience: audience.trim(),
-      });
-      dispatch({ type: "setStory", story: { ...data, tone, audience: audience.trim() } });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const generate = () =>
+    run(async (signal) => {
+      const body = { evidence: state.evidence, insights: analysis.insights, months: analysis.months, tone, audience: audience.trim() };
+      const { story } = await postJson<StoryResponse>("/api/story", body, signal);
+      dispatch({ type: "setStory", story: { story, tone, audience: body.audience } });
+    });
 
   async function copy() {
     if (!state.story) return;
     try {
       await navigator.clipboard.writeText(storyToMarkdown(state.story.story));
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
     } catch {
       setError("Copy failed. Use Download instead.");
     }
@@ -93,29 +78,18 @@ export function StoryPanel({ onGoToIngest }: { onGoToIngest: () => void }) {
                   key={t}
                   className={`cursor-pointer rounded-full border px-3 py-1.5 text-sm capitalize has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-accent ${tone === t ? "border-accent bg-accent text-white" : "border-line bg-card"}`}
                 >
-                  <input type="radio" name={`${id}-tone`} value={t} checked={tone === t} onChange={() => setTone(t)} className="sr-only" />
+                  <input type="radio" name={toneName} value={t} checked={tone === t} onChange={() => setTone(t)} className="sr-only" />
                   {t}
                 </label>
               ))}
             </div>
           </fieldset>
-          <div>
-            <label htmlFor={`${id}-aud`} className="block text-sm font-medium">
-              Who is it for?
-            </label>
-            <input
-              id={`${id}-aud`}
-              value={audience}
-              onChange={(e) => setAudience(e.target.value)}
-              maxLength={200}
-              className="mt-1 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm"
-            />
-          </div>
+          <TextInput label="Who is it for?" value={audience} onChange={(e) => setAudience(e.target.value)} maxLength={LIMITS.audience} />
           <div className="md:col-span-2">
             <p className="rounded-lg bg-paper px-3 py-2 text-sm" aria-live="polite">
-              <span className="font-semibold">Left out of the story:</span> {ex.evidence} private item{ex.evidence === 1 ? "" : "s"},{" "}
-              {ex.insights} insight{ex.insights === 1 ? "" : "s"} (private, withdrawn, or built on private items) and {ex.months}{" "}
-              month summar{ex.months === 1 ? "y" : "ies"}.
+              <span className="font-semibold">Left out of the story:</span> {plural(ex.evidence, "private item", "private items")},{" "}
+              {plural(ex.insights, "insight", "insights")} (private, withdrawn, or built on private items) and{" "}
+              {plural(ex.months, "month summary", "month summaries")}.
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-4">
               <Button type="submit" busy={busy} disabled={preview.evidence.length === 0}>

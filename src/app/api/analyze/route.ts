@@ -1,38 +1,22 @@
 import { callStructured } from "@/lib/ai";
-import { computeCoverage, coverageSummary, formatEvidence, groundAnalysis } from "@/lib/evidence";
-import { readJson, route } from "@/lib/http";
-import { ANALYZE_SYSTEM } from "@/lib/prompts";
-import { AnalysisOutput, AnalyzeRequest } from "@/lib/schemas";
+import { computeCoverage } from "@/lib/evidence";
+import { groundAnalysis } from "@/lib/grounding";
+import { route } from "@/lib/http";
+import { analyzeTask, ANALYZE_SYSTEM, formatEvidence } from "@/lib/prompts";
+import { AnalysisOutput, AnalyzeRequest, type AnalyzeResponse } from "@/lib/schemas";
 
 export const maxDuration = 300;
 
 /** Reads all evidence and produces grounded insights, a month-by-month read, and honest gaps. */
-export const POST = route("analyze", 6, async (request) => {
-  const { evidence, focus } = await readJson(request, AnalyzeRequest);
-  const coverage = computeCoverage(evidence);
-
+export const POST = route({ scope: "analyze", limit: 6, body: AnalyzeRequest }, async ({ evidence, focus }, request) => {
   const analysis = await callStructured({
     system: ANALYZE_SYSTEM,
     context: formatEvidence(evidence),
-    task: [
-      "<coverage>",
-      coverageSummary(coverage),
-      "</coverage>",
-      focus ? `<user_focus>${focus}</user_focus>\nGive this focus extra attention, but still report what the evidence shows.` : "",
-      "Analyse the year now.",
-    ]
-      .filter(Boolean)
-      .join("\n"),
+    task: analyzeTask(computeCoverage(evidence), focus),
     schema: AnalysisOutput,
     effort: "medium",
+    signal: request.signal,
   });
-
-  const { insights, months } = groundAnalysis(analysis, evidence);
-  return Response.json({
-    headline: analysis.headline,
-    overview: analysis.overview,
-    gaps: analysis.gaps,
-    insights,
-    months,
-  });
+  const { headline, overview, gaps } = analysis;
+  return { headline, overview, gaps, ...groundAnalysis(analysis, evidence) } satisfies AnalyzeResponse;
 });

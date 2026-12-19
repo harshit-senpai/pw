@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { postJson, uid } from "@/lib/client";
-import type { AskResult, Insight, InsightUpdate } from "@/lib/schemas";
-import type { ChatMessage } from "@/lib/workspace";
-import { Button, CitedText, ConfidenceBadge, EmptyState, ErrorNote, EvidenceChips, SectionHeading, Working } from "./ui";
-import { useWorkspace } from "./WorkspaceProvider";
+import { LIMITS } from "@/lib/constants";
+import { activeInsights } from "@/lib/evidence";
+import type { AskResponse, Insight, InsightUpdate } from "@/lib/schemas";
+import type { AnalysisState, ChatMessage, Resolution } from "@/lib/workspace";
+import { Button, CitedText, ConfidenceBadge, ErrorNote, EvidenceChips, SectionHeading, Working } from "./ui";
+import { useAsyncAction } from "./useAsyncAction";
+import { useActions, useWorkspace } from "./WorkspaceProvider";
 
 const SUGGESTIONS = [
   "Which months drained me most, and why?",
@@ -15,81 +18,57 @@ const SUGGESTIONS = [
   "What changed after the biggest turning point?",
 ];
 
-export function AskPanel({
-  challenge,
-  onChallengeUsed,
-  onGoToIngest,
-}: {
-  challenge: Insight | null;
-  onChallengeUsed: () => void;
-  onGoToIngest: () => void;
-}) {
-  const { state, dispatch } = useWorkspace();
+const challengeDraft = (insight: Insight | undefined) => (insight ? `I don't think "${insight.title}" is right, because ` : "");
+
+export function AskPanel({ analysis, initialChallengeId }: { analysis: AnalysisState; initialChallengeId: string | null }) {
+  const { state } = useWorkspace();
+  const { dispatch } = useActions();
+  const insights = analysis.insights;
   // The panel mounts when its tab opens, so a challenge started from an insight card seeds the form here.
-  const [question, setQuestion] = useState(challenge ? `I don't think "${challenge.title}" is right, because ` : "");
-  const [challengeId, setChallengeId] = useState<string | undefined>(challenge?.id);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [challengeId, setChallengeId] = useState(() => insights.find((i) => i.id === initialChallengeId)?.id);
+  const [question, setQuestion] = useState(() => challengeDraft(insights.find((i) => i.id === challengeId)));
+  const { busy, error, run } = useAsyncAction();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputId = useId();
 
+  // Put the cursor at the end of a seeded challenge so the user can finish the sentence.
   useEffect(() => {
-    if (!challenge) return;
-    onChallengeUsed();
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      }
-    });
-  }, [challenge, onChallengeUsed]);
+    const el = inputRef.current;
+    if (!el || !initialChallengeId) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [initialChallengeId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [state.chat.length, busy]);
 
-  if (!state.analysis) {
-    return (
-      <EmptyState
-        title="Analyse your year first"
-        body="Once the analysis is done you can ask anything about your year, and push back on any conclusion."
-        action={<Button onClick={onGoToIngest}>Bring your year</Button>}
-      />
-    );
-  }
-  const insights = state.analysis.insights;
   const challenged = insights.find((i) => i.id === challengeId);
 
-  async function send(text = question) {
+  function send(text = question) {
     const q = text.trim();
     if (!q || busy) return;
-    setBusy(true);
-    setError(null);
-    const userMessage: ChatMessage = { id: uid(), role: "user", content: q, challengeInsightId: challengeId };
-    dispatch({ type: "addChat", message: userMessage });
+    const asked = challengeId;
+    dispatch({ type: "addChat", message: { id: uid(), role: "user", content: q, challengeInsightId: asked } });
     setQuestion("");
-    try {
-      const history = state.chat.slice(-10).map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }));
-      const result = await postJson<AskResult & { dropped_citations: string[] }>("/api/ask", {
-        evidence: state.evidence,
-        insights,
-        history,
-        question: q,
-        challengeInsightId: challengeId,
-      });
-      dispatch({
-        type: "addChat",
-        message: { id: uid(), role: "assistant", content: result.answer, result, challengeInsightId: challengeId },
-      });
-      setChallengeId(undefined);
-    } catch (e) {
-      setError((e as Error).message);
-      setQuestion(q);
-    } finally {
-      setBusy(false);
-    }
+    void run(async (signal) => {
+      try {
+        const history = state.chat
+          .slice(-LIMITS.historyTurns)
+          .map((m) => ({ role: m.role, content: m.content.slice(0, LIMITS.historyChars) }));
+        const result = await postJson<AskResponse>(
+          "/api/ask",
+          { evidence: state.evidence, insights, history, question: q, challengeInsightId: asked },
+          signal,
+        );
+        dispatch({ type: "addChat", message: { id: uid(), role: "assistant", content: result.answer, result } });
+        setChallengeId(undefined);
+      } catch (e) {
+        setQuestion(q); // keep what they typed so they can retry
+        throw e;
+      }
+    });
   }
 
   return (
@@ -137,7 +116,7 @@ export function AskPanel({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void send();
+            send();
           }}
           className="border-t border-line p-4"
         >
@@ -152,13 +131,11 @@ export function AskPanel({
               className="max-w-full rounded-lg border border-line bg-white px-2 py-1.5 text-sm"
             >
               <option value="">Nothing, just a question</option>
-              {insights
-                .filter((i) => i.status !== "withdrawn")
-                .map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.id}: {i.title}
-                  </option>
-                ))}
+              {activeInsights(insights).map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.id}: {i.title}
+                </option>
+              ))}
             </select>
           </div>
           {challenged && (
@@ -178,11 +155,11 @@ export function AskPanel({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  void send();
+                  send();
                 }
               }}
               rows={2}
-              maxLength={2000}
+              maxLength={LIMITS.question}
               placeholder={challengeId ? "Say why you disagree, or add context the data is missing…" : "Ask anything about your year…"}
               className="min-h-12 flex-1 resize-y rounded-xl border border-line bg-white px-3 py-2.5 text-sm"
             />
@@ -200,7 +177,8 @@ export function AskPanel({
   );
 }
 
-function Message({ message, insights }: { message: ChatMessage; insights: Insight[] }) {
+/** Memoised so typing a question does not re-render the conversation. */
+const Message = memo(function Message({ message, insights }: { message: ChatMessage; insights: Insight[] }) {
   if (message.role === "user") {
     return (
       <div className="ml-auto max-w-[85%] rounded-2xl rounded-br-md bg-accent px-4 py-3 text-white">
@@ -235,7 +213,9 @@ function Message({ message, insights }: { message: ChatMessage; insights: Insigh
       )}
     </div>
   );
-}
+});
+
+const VERB: Record<InsightUpdate["action"], string> = { keep: "Keep as is", revise: "Revise", withdraw: "Withdraw" };
 
 function UpdateCard({
   messageId,
@@ -246,14 +226,13 @@ function UpdateCard({
   messageId: string;
   update: InsightUpdate;
   insight?: Insight;
-  resolution?: "applied" | "dismissed";
+  resolution?: Resolution;
 }) {
-  const { dispatch } = useWorkspace();
-  const verb = update.action === "keep" ? "Keep as is" : update.action === "revise" ? "Revise" : "Withdraw";
+  const { dispatch } = useActions();
   return (
     <div className="mt-4 rounded-xl border border-line bg-card p-4">
       <p className="text-xs font-semibold tracking-wide text-accent uppercase">
-        {verb}: {update.insight_id} {insight ? `· ${insight.title}` : ""}
+        {VERB[update.action]}: {update.insight_id} {insight ? `· ${insight.title}` : ""}
       </p>
       <CitedText text={update.reason} className="mt-2 text-sm" />
       {update.action === "revise" && (

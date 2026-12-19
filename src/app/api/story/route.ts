@@ -1,8 +1,9 @@
 import { callStructured } from "@/lib/ai";
-import { buildShareableContext, formatEvidence, stripCitations } from "@/lib/evidence";
-import { HttpError, readJson, route } from "@/lib/http";
-import { STORY_SYSTEM } from "@/lib/prompts";
-import { StoryOutput, StoryRequest } from "@/lib/schemas";
+import { AppError } from "@/lib/errors";
+import { buildShareableContext, mapStrings, stripCitations } from "@/lib/evidence";
+import { route } from "@/lib/http";
+import { formatEvidence, STORY_SYSTEM, storyTask } from "@/lib/prompts";
+import { StoryOutput, StoryRequest, type StoryResponse } from "@/lib/schemas";
 
 export const maxDuration = 300;
 
@@ -10,32 +11,21 @@ export const maxDuration = 300;
  * Writes the shareable story. Private evidence, private insights and anything that
  * cites private evidence are removed here, before the model sees them.
  */
-export const POST = route("story", 6, async (request) => {
-  const body = await readJson(request, StoryRequest);
+export const POST = route({ scope: "story", limit: 6, body: StoryRequest }, async (body, request) => {
   const shareable = buildShareableContext(body.evidence, body.insights, body.months);
   if (shareable.evidence.length === 0) {
-    throw new HttpError("Everything is marked private, so there is nothing to share.", 422);
+    throw new AppError("Everything is marked private, so there is nothing to share.", 422);
   }
 
   const story = await callStructured({
     system: STORY_SYSTEM,
-    context: formatEvidence(shareable.evidence),
-    task: `<insights>${JSON.stringify(shareable.insights.map(({ kind, title, claim }) => ({ kind, title, claim })))}</insights>
-<months>${JSON.stringify(shareable.months.map(({ month, energy, label, why }) => ({ month, energy, label, why })))}</months>
-<tone>${body.tone}</tone>
-<audience>${body.audience || "friends and colleagues"}</audience>
-Write the story.`,
+    // No ids in the story's evidence, so there is nothing for the writer to cite.
+    context: formatEvidence(shareable.evidence, { withIds: false }),
+    task: storyTask(shareable.insights, shareable.months, body.tone, body.audience),
     schema: StoryOutput,
     effort: "medium",
+    signal: request.signal,
   });
-
-  const clean = {
-    title: stripCitations(story.title),
-    subtitle: stripCitations(story.subtitle),
-    sections: story.sections.map((s) => ({ heading: stripCitations(s.heading), body: stripCitations(s.body) })),
-    by_the_numbers: story.by_the_numbers.map((n) => ({ label: stripCitations(n.label), value: stripCitations(n.value) })),
-    closing: stripCitations(story.closing),
-  };
-
-  return Response.json({ story: clean, excluded: shareable.excluded });
+  // Belt and braces: readers of a shared story never see citation markers.
+  return { story: mapStrings(story, stripCitations) } satisfies StoryResponse;
 });

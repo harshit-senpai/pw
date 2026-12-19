@@ -1,69 +1,64 @@
 import "server-only";
 import type { z } from "zod";
-import { AiError } from "./ai";
+import { LIMITS } from "./constants";
+import { AppError } from "./errors";
+import { FixedWindowLimiter } from "./rate-limit";
 
-/** Upper bound on any request body; evidence stays well under this. */
-const MAX_BODY_BYTES = 2_500_000;
-
-export class HttpError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-  ) {
-    super(message);
+/**
+ * Reads the body as text, stopping as soon as it passes `maxBytes`, so an oversized
+ * upload is rejected without being buffered in full.
+ */
+async function readText(request: Request, maxBytes: number): Promise<string> {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new AppError("Request is too large.", 413);
+    }
+    text += decoder.decode(value, { stream: true });
   }
+  return text + decoder.decode();
 }
 
 export async function readJson<S extends z.ZodType>(request: Request, schema: S): Promise<z.infer<S>> {
   const type = request.headers.get("content-type") ?? "";
-  if (!type.includes("application/json")) throw new HttpError("Expected a JSON body.", 415);
+  if (!type.includes("application/json")) throw new AppError("Expected a JSON body.", 415);
 
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) throw new HttpError("Request is too large.", 413);
-
-  const raw = await request.text();
-  if (raw.length > MAX_BODY_BYTES) throw new HttpError("Request is too large.", 413);
+  if (declared > LIMITS.bodyBytes) throw new AppError("Request is too large.", 413);
 
   let body: unknown;
   try {
-    body = JSON.parse(raw);
-  } catch {
-    throw new HttpError("Body is not valid JSON.", 400);
+    body = JSON.parse(await readText(request, LIMITS.bodyBytes));
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError("Body is not valid JSON.", 400);
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const where = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
-    throw new HttpError(`Invalid request${where}: ${issue?.message ?? "unknown problem"}.`, 400);
+    throw new AppError(`Invalid request${where}: ${issue?.message ?? "unknown problem"}.`, 400);
   }
   return parsed.data;
 }
 
-// ---------- Rate limiting ----------
+export function clientIp(request: Request): string {
+  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "local";
+}
 
-/**
- * Fixed-window, in-memory limiter per client IP. Good enough for a single instance;
- * a multi-instance deployment would move this to a shared store.
- */
-const WINDOW_MS = 60_000;
-const buckets = new Map<string, { count: number; reset: number }>();
+const limiter = new FixedWindowLimiter();
 
-export function rateLimit(request: Request, limit: number, scope: string): void {
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "local";
-  const key = `${scope}:${ip}`;
-  const now = Date.now();
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.reset < now) {
-    buckets.set(key, { count: 1, reset: now + WINDOW_MS });
-    if (buckets.size > 5000) {
-      for (const [k, v] of buckets) if (v.reset < now) buckets.delete(k);
-    }
-    return;
-  }
-  bucket.count++;
-  if (bucket.count > limit) {
-    throw new HttpError("Too many requests. Please wait a minute and try again.", 429);
+export function rateLimit(request: Request, limit: number, scope: string, store = limiter): void {
+  if (!store.hit(`${scope}:${clientIp(request)}`, limit)) {
+    throw new AppError("Too many requests. Please wait a minute and try again.", 429);
   }
 }
 
@@ -72,29 +67,43 @@ export function assertSameOrigin(request: Request): void {
   const origin = request.headers.get("origin");
   if (!origin) return; // same-origin fetches from some browsers and server-side tools omit it
   const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  try {
-    if (new URL(origin).host !== host) throw new HttpError("Cross-origin requests are not allowed.", 403);
-  } catch (e) {
-    if (e instanceof HttpError) throw e;
-    throw new HttpError("Bad origin.", 403);
+  if (!URL.canParse(origin) || new URL(origin).host !== host) {
+    throw new AppError("Cross-origin requests are not allowed.", 403);
   }
 }
 
 export function errorResponse(error: unknown): Response {
-  if (error instanceof HttpError || error instanceof AiError) {
+  if (error instanceof AppError) {
     return Response.json({ error: error.message }, { status: error.status });
   }
   console.error(error);
   return Response.json({ error: "Unexpected server error." }, { status: 500 });
 }
 
-/** Wraps a route: origin check, rate limit, and uniform JSON errors. */
-export function route(scope: string, limit: number, handler: (request: Request) => Promise<Response>) {
+interface RouteOptions<S extends z.ZodType> {
+  /** Rate-limit bucket name. */
+  scope: string;
+  /** Requests per client per minute. */
+  limit: number;
+  /** Request body schema. */
+  body: S;
+}
+
+/**
+ * Wraps a POST handler: origin check, rate limit, body parsing and validation, and
+ * uniform JSON errors. The handler gets the validated body and the request (for its
+ * abort signal).
+ */
+export function route<S extends z.ZodType>(
+  options: RouteOptions<S>,
+  handler: (body: z.infer<S>, request: Request) => Promise<unknown>,
+) {
   return async (request: Request): Promise<Response> => {
     try {
       assertSameOrigin(request);
-      rateLimit(request, limit, scope);
-      return await handler(request);
+      rateLimit(request, options.limit, options.scope);
+      const body = await readJson(request, options.body);
+      return Response.json(await handler(body, request));
     } catch (error) {
       return errorResponse(error);
     }
