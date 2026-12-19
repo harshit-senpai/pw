@@ -4,9 +4,10 @@ import { describe, expect, it } from "vitest";
 import { buildShareableContext, computeCoverage, summariseSources } from "../evidence";
 import { buildEvidence, isAcceptedFile } from "../ingest";
 import { formatEvidence } from "../prompts";
+import { TEST_DATA_FILES } from "../test-data";
 
-/** The test dataset in /sample-data (see its README), loaded exactly as a user would upload it. */
-const DIR = path.resolve(import.meta.dirname, "../../../sample-data");
+/** The test dataset in public/test-data (see its README), loaded exactly as a user would upload it. */
+const DIR = path.resolve(import.meta.dirname, "../../../public/test-data");
 const sources = readdirSync(DIR)
   .filter((name) => name !== "README.md" && isAcceptedFile(name))
   .map((name) => ({ name, content: readFileSync(path.join(DIR, name), "utf8") }));
@@ -14,6 +15,10 @@ const evidence = buildEvidence(sources);
 const find = (pattern: RegExp) => evidence.filter((e) => pattern.test(e.text));
 
 describe("Orbit team test dataset", () => {
+  it("offers exactly the files in the folder for download", () => {
+    expect(TEST_DATA_FILES.map((f) => f.name).sort()).toEqual(readdirSync(DIR).sort());
+  });
+
   it("loads all six files into 67 items covering the whole year", () => {
     expect(sources).toHaveLength(6);
     expect(evidence).toHaveLength(67);

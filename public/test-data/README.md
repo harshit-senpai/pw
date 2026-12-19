@@ -6,8 +6,8 @@ Orbit is a six-person product team (Mei, the lead; Tomas, Ana, Kofi, Priya and S
 
 ## Load it
 
-1. Open the app and stay on **Bring your year**.
-2. Click **Choose files** and select all six files in this folder (not this README), or drag them onto the drop area.
+1. Open the app and stay on **Bring your year**. To get the files, open **Download test data: a team's year** under "Try a sample year" and download each one (they are served from `/test-data/`), or take them from this folder in the repo.
+2. Click **Choose files** and select all six data files (not this README), or drag them onto the drop area.
 3. Click **Read my sources**.
 
 You should see **67 evidence items** across **12 months**, with **August marked thin** (2 items) and 2 undated items. Parsing runs in your browser, so nothing is uploaded until you click **Analyse my year**.
@@ -52,4 +52,4 @@ Each step lists what to check.
 
 ## Automated checks
 
-`src/lib/__tests__/sample-data.test.ts` loads this folder in the test suite (`npm test`). It checks the item counts, month coverage, every format's edge cases, that the injection line is kept as data, and that marking the 1:1 notes private removes them from the shareable story's input.
+`src/lib/__tests__/test-data.test.ts` loads this folder in the test suite (`npm test`). It checks the item counts, month coverage, every format's edge cases, that the injection line is kept as data, that marking the 1:1 notes private removes them from the shareable story's input, and that the app's download list matches the files here.

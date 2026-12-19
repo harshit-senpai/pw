@@ -3,6 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { ACCEPTED_EXTENSIONS, LIMITS } from "@/lib/constants";
 import { isAcceptedFile, mergeSources, type Source } from "@/lib/ingest";
+import { TEST_DATA_FILES, TEST_DATA_PATH } from "@/lib/test-data";
 import { Button, Card, TextArea, TextInput } from "../ui";
 import { useActions, useWorkspace } from "../WorkspaceProvider";
 
@@ -110,6 +111,30 @@ export function AddSources({ onError, onLoadSample }: { onError: (message: strin
           </Button>
           <span className="text-sm text-muted">A fictional designer&apos;s 2026: journal, calendar, spending and a project log.</span>
         </div>
+
+        <details className="mt-4 rounded-xl border border-line bg-paper/50 px-4 py-3 text-sm">
+          <summary className="cursor-pointer font-medium text-accent">Download test data: a team&apos;s year</summary>
+          <p className="mt-2 text-muted">
+            A fictional product team&apos;s 2026 in every format the app reads. Download the files, then add them above.
+            The guide says what the analysis should find.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {TEST_DATA_FILES.map((file) => (
+              <li key={file.name}>
+                <a
+                  href={`${TEST_DATA_PATH}/${file.name}`}
+                  download
+                  className="font-medium text-accent underline underline-offset-2 hover:no-underline"
+                >
+                  {file.label}
+                </a>{" "}
+                <span className="text-muted">
+                  ({file.name}, {file.format})
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
       </Card>
 
       <Card>

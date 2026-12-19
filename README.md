@@ -14,7 +14,7 @@ npm run dev                  # http://localhost:3000
 
 Click **Try a sample year** to load a fictional designer's 2026 (journal, calendar, spending and a project log) without uploading anything personal.
 
-To test with a team's year instead, use the files in [`sample-data/`](sample-data/README.md): six files in every supported format, with a guide to what the analysis should find and a step-by-step test script.
+To test with a team's year instead, open **Download test data: a team's year** in the app, or use the files in [`public/test-data/`](public/test-data/README.md): six files in every supported format, with a guide to what the analysis should find and a step-by-step test script.
 
 | Script | What it does |
 |---|---|
@@ -70,7 +70,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 
 ## Testing
 
-`npm test` runs 133 Vitest tests:
+`npm test` runs 134 Vitest tests:
 - parsers, coverage, citations, search and the privacy boundary;
 - the grounding rules;
 - prompt building, including the tag-escaping defence;
@@ -80,7 +80,7 @@ Keyboard-operable tabs (arrow keys, Home/End), a skip link, visible focus rings,
 - the Claude client against a mocked SDK (refusal, truncation, cancellation, timeouts, error mapping);
 - request hardening (body cap, refused compression, strict UTF-8), the worker's input check, and the browser API helper;
 - every API route, end to end, with only the model replaced;
-- the `sample-data/` test dataset, parsed exactly as a user would upload it.
+- the `public/test-data/` dataset, parsed exactly as a user would upload it, and the app's download list for it.
 
 ## Project layout
 
@@ -101,5 +101,5 @@ src/lib/workspace.ts         client state reducer and invalidation rules
 src/lib/storage.ts           per-slice localStorage persistence
 src/components/              app shell, the five screens (ingest split into parts) and shared UI
 src/lib/__tests__/           Vitest suites and shared fixtures
-sample-data/                 a team's year in every file format, with a testing guide
+public/test-data/            a team's year in every file format, with a testing guide (downloadable in the app)
 ```
